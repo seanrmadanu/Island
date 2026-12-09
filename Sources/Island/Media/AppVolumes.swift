@@ -59,9 +59,23 @@ final class AppVolumes: ObservableObject {
 
     func start() {
         refresh()
-        let t = Timer(timeInterval: 1.5, repeats: true) { [weak self] _ in
+        schedule(every: 4)   // closed at launch
+    }
+
+    /// Every 1.5 s while the island is open (the list is on screen) or an app's volume is changed (its tap has
+    /// to follow new processes); every 4 s otherwise, which is enough for the artwork beside the notch.
+    func setActive(_ open: Bool) {
+        let interval: TimeInterval = open || !taps.isEmpty ? 1.5 : 4
+        if timer?.timeInterval != interval { schedule(every: interval) }
+        if open { refresh() }
+    }
+
+    private func schedule(every interval: TimeInterval) {
+        timer?.invalidate()
+        let t = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.refresh() }
         }
+        t.tolerance = interval * 0.2
         RunLoop.main.add(t, forMode: .common)
         timer = t
     }
@@ -162,8 +176,18 @@ final class AppVolumes: ObservableObject {
         let path = proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 ? String(cString: buffer) : ""
         if let range = path.range(of: ".app/") {
             let full = String(path[..<range.upperBound].dropLast())
+            // Looking up an app's display name and bundle asks LaunchServices, which was most of Island's CPU use
+            // while closed (every audio process, every 1.5 s). An app's name doesn't change, so it's kept.
+            ownerCache.lock()
+            let cached = ownerCache.apps[full]
+            ownerCache.unlock()
+            if let cached { return (full, cached.name, cached.bundleID ?? bundleID) }
             let name = FileManager.default.displayName(atPath: full).replacingOccurrences(of: ".app", with: "")
-            return (full, name, Bundle(path: full)?.bundleIdentifier ?? bundleID)
+            let id = Bundle(path: full)?.bundleIdentifier
+            ownerCache.lock()
+            ownerCache.apps[full] = (name, id)
+            ownerCache.unlock()
+            return (full, name, id ?? bundleID)
         }
         if let bundleID, bundleID.hasPrefix("com.apple.WebKit") {
             return ("/Applications/Safari.app", "Safari", "com.apple.Safari")
@@ -174,6 +198,11 @@ final class AppVolumes: ObservableObject {
         let name = path.isEmpty ? (bundleID ?? "Process \(pid)") : (path as NSString).lastPathComponent
         return ("pid:\(pid)", name, bundleID)
     }
+
+    private final class OwnerCache: NSLock, @unchecked Sendable {
+        var apps: [String: (name: String, bundleID: String?)] = [:]
+    }
+    nonisolated private static let ownerCache = OwnerCache()
 
     private func icon(for key: String) -> NSImage? {
         guard key.hasPrefix("/") else { return nil }

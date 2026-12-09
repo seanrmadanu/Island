@@ -205,7 +205,7 @@ final class IslandHub: ObservableObject {
         page = .home
         expanded = true
         nowPlaying.setActive(true)
-        volumes.refresh()
+        volumes.setActive(true)
         launchAtLogin = SMAppService.mainApp.status == .enabled
     }
 
@@ -214,6 +214,7 @@ final class IslandHub: ObservableObject {
         guard expanded else { return }
         expanded = false
         nowPlaying.setActive(false)
+        volumes.setActive(false)
         if let pending = pendingAlert {
             pendingAlert = nil
             present(pending)
