@@ -16,7 +16,7 @@ final class ChatCompletionMonitor {
     func start(hub: IslandHub) {
         self.hub = hub
         let source = DispatchSource.makeTimerSource(queue: queue)
-        source.schedule(deadline: .now(), repeating: 2)
+        source.schedule(deadline: .now(), repeating: 2, leeway: .milliseconds(300))
         source.setEventHandler { [weak self] in self?.scan() }
         timer = source
         source.resume()
@@ -188,9 +188,28 @@ final class ChatCompletionMonitor {
     /// Claude processes already asked to expose their web content to accessibility.
     private var exposed: Set<pid_t> = []
 
+    private var scans = 0
+
+    /// Walking a chat window's accessibility tree (up to 8,000 elements for Claude) is most of what AI Updates
+    /// costs, so it runs every other scan (4 s) while an answer is being written and every third scan (6 s)
+    /// otherwise. A reply that starts and ends between walks is still caught by the Dock badge, the banner or
+    /// Claude's log, which are read every scan (2 s).
+    private func shouldWalkWindows() -> Bool {
+        scans += 1
+        return scans % (tracker.running.isEmpty ? 3 : 2) == 0
+    }
+
     private func scan() {
         scanSessions()
         guard AXIsProcessTrusted() else { tracker.reset(); return }
+        if shouldWalkWindows() { scanWindows() }
+        scanDockBadges()
+        scanClaudeLog()
+        scanBanners()
+        exposed = exposed.filter { pid in NSRunningApplication(processIdentifier: pid) != nil }
+    }
+
+    private func scanWindows() {
         var observed = Set<AXUIElement>()
         for app in ChatApp.allCases {
             for process in app.bundleIDs.flatMap(NSRunningApplication.runningApplications(withBundleIdentifier:)) {
@@ -224,10 +243,6 @@ final class ChatCompletionMonitor {
             }
         }
         tracker.keep(only: observed)
-        scanDockBadges()
-        scanClaudeLog()
-        scanBanners()
-        exposed = exposed.filter { pid in NSRunningApplication(processIdentifier: pid) != nil }
     }
 
 

@@ -154,6 +154,14 @@ final class IslandWindowController {
             return
         }
         let p = NSEvent.mouseLocation
+        // Closed, with the pointer well below the top of the screen: nothing to work out (this runs 20 times a
+        // second, and sizing the island walks the media list).
+        if !hub.expanded, let screen, p.y < screen.frame.maxY - 200 || !screen.frame.contains(p) {
+            enteredAt = nil
+            shownHeldThisHover = false
+            if !panel.ignoresMouseEvents { panel.ignoresMouseEvents = true }
+            return
+        }
         let now = Date()
         let island = islandRect()
 

@@ -191,20 +191,36 @@ private struct LineSpinner: View {
 }
 
 /// Four little bars bouncing, like an equalizer.
-private struct PlayingBars: View {
-    var body: some View {
-        TimelineView(.animation(minimumInterval: 0.12)) { context in
-            let t = context.date.timeIntervalSinceReferenceDate
-            HStack(alignment: .center, spacing: 2) {
-                ForEach(0..<4, id: \.self) { i in
-                    let phase = t * (5 + Double(i) * 1.3) + Double(i)
-                    Capsule()
-                        .fill(Color.green)
-                        .frame(width: 2.5, height: 4 + 8 * CGFloat(abs(sin(phase))))
-                }
-            }
-            .animation(.easeInOut(duration: 0.12), value: t)
+private struct PlayingBars: NSViewRepresentable {
+    /// Core Animation layers that the window server animates by itself. Drawing the bars from SwiftUI made the
+    /// whole island render on every frame while music played, which was most of Island's CPU use while closed.
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: CGRect(x: 0, y: 0, width: 16, height: 12))
+        view.wantsLayer = true
+        for i in 0..<4 {
+            let bar = CALayer()
+            bar.backgroundColor = NSColor.systemGreen.cgColor
+            bar.cornerRadius = 1.25
+            bar.frame = CGRect(x: CGFloat(i) * 4.5, y: 0, width: 2.5, height: 12)
+            let grow = CABasicAnimation(keyPath: "transform.scale.y")
+            grow.fromValue = 0.33
+            grow.toValue = 1.0
+            grow.duration = 0.32 + Double(i) * 0.07
+            grow.timeOffset = Double(i) * 0.11
+            grow.autoreverses = true
+            grow.repeatCount = .infinity
+            grow.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            grow.isRemovedOnCompletion = false
+            bar.add(grow, forKey: "bounce")
+            view.layer?.addSublayer(bar)
         }
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {}
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSView, context: Context) -> CGSize? {
+        CGSize(width: 16, height: 12)
     }
 }
 
