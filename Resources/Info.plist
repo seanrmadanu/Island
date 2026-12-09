@@ -2,47 +2,48 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleIdentifier</key>
-    <string>local.island.hub</string>
-    <key>CFBundleName</key>
-    <string>Island</string>
-    <key>CFBundleDisplayName</key>
-    <string>Island</string>
-    <key>CFBundleExecutable</key>
-    <string>Island</string>
-    <key>CFBundlePackageType</key>
-    <string>APPL</string>
-    <key>CFBundleShortVersionString</key>
-    <string>0.1.0</string>
-    <key>CFBundleVersion</key>
-    <string>1</string>
-    <key>LSMinimumSystemVersion</key>
-    <string>14.2</string>
-    <key>LSUIElement</key>
-    <true/>
-    <key>NSCameraUsageDescription</key>
-    <string>Behind Me watches the camera for people behind you. Video stays on your Mac and is never saved or sent.</string>
-    <key>NSLocationUsageDescription</key>
-    <string>Island shows the weather where you are, under the clock. Only an approximate location is used.</string>
-    <key>NSLocationWhenInUseUsageDescription</key>
-    <string>Island shows the weather where you are, under the clock. Only an approximate location is used.</string>
-    <key>NSCalendarsFullAccessUsageDescription</key>
-    <string>Island shows your next calendar events under the clock.</string>
-    <key>NSRemindersFullAccessUsageDescription</key>
-    <string>Island shows your reminders due today under the clock, and lets you tick them off.</string>
-    <key>NSMicrophoneUsageDescription</key>
-    <string>Awareness listens for someone calling your name while you wear headphones. Audio never leaves your Mac.</string>
-    <key>NSSpeechRecognitionUsageDescription</key>
-    <string>Awareness uses on-device speech recognition to spot your name or "excuse me". Audio never leaves your Mac.</string>
-    <key>NSAudioCaptureUsageDescription</key>
-    <string>Island routes an app's sound through itself so you can turn that one app up or down, and Audio Sync streams your Mac's sound to your iPhone. Nothing is recorded or saved.</string>
-    <key>NSLocalNetworkUsageDescription</key>
-    <string>Audio Sync streams your Mac's sound to your iPhone on this network.</string>
-    <key>NSBonjourServices</key>
-    <array>
-        <string>_audiosync._udp</string>
-    </array>
-    <key>NSAppleEventsUsageDescription</key>
-    <string>Island reads what Music or Spotify is playing and sends play, pause and skip.</string>
+	<key>CFBundleDisplayName</key>
+	<string>Island</string>
+	<key>CFBundleExecutable</key>
+	<string>Island</string>
+	<key>CFBundleIdentifier</key>
+	<string>local.island.hub</string>
+	<key>CFBundleName</key>
+	<string>Island</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.1.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>14.2</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Island reads what Music or Spotify is playing and sends play, pause and skip.</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Island routes an app's sound through itself so you can turn that one app up or down, and Audio Sync streams your Mac's sound to your iPhone. Nothing is recorded or saved.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_audiosync._udp</string>
+		<string>_audiosync._udp</string>
+	</array>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Island shows your next calendar events under the clock.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Behind Me watches the camera for people behind you. Video stays on your Mac and is never saved or sent.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Audio Sync streams your Mac's sound to your iPhone on this network.</string>
+	<key>NSLocationUsageDescription</key>
+	<string>Island shows the weather where you are, under the clock. Only an approximate location is used.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Island shows the weather where you are, under the clock. Only an approximate location is used.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Awareness listens for someone calling your name while you wear headphones. Audio never leaves your Mac.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>Island shows your reminders due today under the clock, and lets you tick them off.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Awareness uses on-device speech recognition to spot your name or "excuse me". Audio never leaves your Mac.</string>
 </dict>
 </plist>

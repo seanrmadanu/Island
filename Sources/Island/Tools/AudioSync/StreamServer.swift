@@ -8,7 +8,15 @@ final class StreamServer {
         let id: ObjectIdentifier
         var name: String
         var endpoint: String
+        /// The phone's own id (newer AudioSync apps send one), else its name. What gets approved.
+        var deviceID: String
+        /// Gets audio. A device that isn't approved is listed but hears nothing.
+        var approved: Bool
     }
+
+    /// Decides whether a device may hear this Mac (called on the server's queue). Without one, everyone may,
+    /// as in the original menu bar app.
+    var isApproved: ((_ deviceID: String) -> Bool)?
 
     /// Called on the main queue whenever the set of listeners changes.
     var onListenersChanged: (([ListenerInfo]) -> Void)?
@@ -33,6 +41,8 @@ final class StreamServer {
     private final class Client {
         let connection: NWConnection
         var name: String
+        var deviceID = ""
+        var approved = false
         var lastSeen: Date
         init(connection: NWConnection) {
             self.connection = connection
@@ -72,6 +82,9 @@ final class StreamServer {
         timer.resume()
         purgeTimer = timer
     }
+
+    /// The UDP port it listens on, once ready (for tests).
+    var portForTesting: NWEndpoint.Port? { listener?.port }
 
     func stop() {
         purgeTimer?.cancel()
@@ -114,10 +127,17 @@ final class StreamServer {
                 case .hello:
                     let isNew = client.name == "Unknown device"
                     client.lastSeen = Date()
-                    if let name = String(data: packet.payload, encoding: .utf8), !name.isEmpty {
-                        client.name = name
+                    // "name", or "name<US>device id" from newer phone apps.
+                    if let text = String(data: packet.payload, encoding: .utf8), !text.isEmpty {
+                        let parts = text.split(separator: "\u{1F}", maxSplits: 1).map(String.init)
+                        client.name = String(parts[0].prefix(64))
+                        client.deviceID = parts.count > 1 ? String(parts[1].prefix(64)) : client.name
                     }
-                    if isNew { self.publishListeners() }
+                    let approved = self.isApproved?(client.deviceID) ?? true
+                    if isNew || approved != client.approved {
+                        client.approved = approved
+                        self.publishListeners()
+                    }
                 case .bye:
                     self.remove(key)
                     return
@@ -146,7 +166,8 @@ final class StreamServer {
 
     private func publishListeners() {
         let list = clients.map { key, client in
-            ListenerInfo(id: key, name: client.name, endpoint: "\(client.connection.endpoint)")
+            ListenerInfo(id: key, name: client.name, endpoint: "\(client.connection.endpoint)",
+                         deviceID: client.deviceID, approved: client.approved)
         }.sorted { $0.name < $1.name }
         DispatchQueue.main.async { self.onListenersChanged?(list) }
     }
@@ -190,7 +211,7 @@ final class StreamServer {
         packet.timestamp = nowNanos()
         let data = packet.encoded()
         queue.async { [self] in
-            for client in clients.values {
+            for client in clients.values where client.approved {
                 client.connection.send(content: data, completion: .idempotent)
             }
         }

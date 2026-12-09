@@ -85,8 +85,7 @@ enum TagProviderChoice: String, CaseIterable, Identifiable {
     }
     /// The saved key for this provider, or nil.
     var key: String? {
-        let k = UserDefaults.standard.string(forKey: keyName) ?? ""
-        return k.isEmpty ? nil : k
+        Secrets.get(keyName)
     }
 }
 

@@ -194,6 +194,8 @@ final class SystemAudioTap {
             let channels = min(tapChannels, buffers.count)
             let first = buffers.count - channels
             let frames = Int(buffers[first].mDataByteSize) / MemoryLayout<Float>.size
+            // An empty buffer (it happens while a device switches) would leave `scratch` with no memory to point at.
+            guard frames > 0 else { return }
             if scratch.count < frames * channels {
                 scratch = [Float](repeating: 0, count: frames * channels)
             }

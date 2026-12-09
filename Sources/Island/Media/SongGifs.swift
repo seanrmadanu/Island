@@ -63,7 +63,7 @@ final class SongGifs: ObservableObject, IslandTool {
     init() {
         let d = UserDefaults.standard
         enabled = d.object(forKey: Self.enabledName) as? Bool ?? true
-        hasKey = !(d.string(forKey: Self.keyName) ?? "").isEmpty
+        hasKey = Secrets.has(Self.keyName)
         hasAIKey = TagProviderChoice.current.key != nil
         if let data = d.data(forKey: Self.favoritesName),
            let saved = try? JSONDecoder().decode([String: [Gif]].self, from: data) {
@@ -125,7 +125,7 @@ final class SongGifs: ObservableObject, IslandTool {
 
     func setKey(_ key: String) {
         let k = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        UserDefaults.standard.set(k, forKey: Self.keyName)
+        Secrets.set(Self.keyName, k)
         hasKey = !k.isEmpty
         cache = [:]
         problem = nil
@@ -148,7 +148,7 @@ final class SongGifs: ObservableObject, IslandTool {
     /// Saves a provider's key (nil keeps the saved one) and searches again.
     func setAIKey(_ key: String?, for p: TagProviderChoice) {
         if let key {
-            UserDefaults.standard.set(key.trimmingCharacters(in: .whitespacesAndNewlines), forKey: p.keyName)
+            Secrets.set(p.keyName, key)
         }
         hasAIKey = TagProviderChoice.current.key != nil
         aiProblem = nil
@@ -202,7 +202,7 @@ final class SongGifs: ObservableObject, IslandTool {
         AnimatedGif.prefetch(Array(favs.prefix(SongGifRow.maxShown)))
         if let hit = groupCache[q] { apply(q, groups: hit); return }
         task?.cancel()
-        guard let key = UserDefaults.standard.string(forKey: Self.keyName), !key.isEmpty else { return }
+        guard let key = Secrets.get(Self.keyName) else { return }
         let knownHook = hooks[q]
         task = Task { [weak self] in
             // Relevance comes first: a GIF is kept only if its title, uploader or link names this song (or
@@ -685,7 +685,7 @@ final class SongGifs: ObservableObject, IslandTool {
         return !anime || !text.isDisjoint(with: animeWords) || animationScore(item) > 0
     }
 
-    private static var giphyKeyNow: String { UserDefaults.standard.string(forKey: keyName) ?? "" }
+    private static var giphyKeyNow: String { Secrets.get(keyName) ?? "" }
 
     /// How often the row moves on to the next GIFs (Apps → Song GIFs), in seconds.
     static let rotationChoices: [Double] = [10, 15, 30, 60]
@@ -1307,7 +1307,7 @@ private struct SongGifsSettings: View {
 
     private func saveKlipy() {
         guard !klipyKey.isEmpty else { return }
-        UserDefaults.standard.set(klipyKey.trimmingCharacters(in: .whitespacesAndNewlines), forKey: GifSearch.klipy.keyName)
+        Secrets.set(GifSearch.klipy.keyName, klipyKey)
         klipyKey = ""
         editingKlipy = false
         hasKlipy = GifSearch.hasKlipy

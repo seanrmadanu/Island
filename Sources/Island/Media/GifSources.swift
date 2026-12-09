@@ -125,8 +125,7 @@ enum GifSearch {
     private static var inflight: [String: Task<GifSearchResult, Never>] = [:]
 
     static func key(_ s: GifSource) -> String? {
-        let k = UserDefaults.standard.string(forKey: s.keyName) ?? ""
-        return k.isEmpty ? nil : k
+        return Secrets.get(s.keyName)
     }
 
     static var hasKlipy: Bool { key(klipy) != nil }

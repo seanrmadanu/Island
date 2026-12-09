@@ -120,6 +120,15 @@ if CommandLine.arguments.contains("--compare-taggers") {
     RunLoop.main.run()
 }
 
+// Only one Island at a time: a second copy (./build.sh run while one is open, or Island in two places) would draw a
+// second island over the first and fight it for the pointer.
+if let me = Bundle.main.bundleIdentifier,
+   NSRunningApplication.runningApplications(withBundleIdentifier: me)
+       .contains(where: { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier && !$0.isTerminated }) {
+    NSLog("[Island] already running, so this copy quits")
+    exit(0)
+}
+
 let app = NSApplication.shared
 let delegate = MainActor.assumeIsolated { AppDelegate() }
 app.delegate = delegate

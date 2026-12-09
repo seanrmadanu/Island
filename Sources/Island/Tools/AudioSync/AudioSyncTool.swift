@@ -25,6 +25,23 @@ final class AudioSyncTool: ObservableObject, IslandTool {
     }
 
     private static let onKey = "audioSync.on"
+    private static let approvedKey = "audioSync.approvedDevices"
+
+    /// Devices the owner allowed to hear this Mac. Anyone else on the Wi-Fi who opens AudioSync is listed but gets
+    /// no audio until allowed (before, any phone on the network heard everything, calls included).
+    final class Approved: @unchecked Sendable {
+        private let lock = NSLock()
+        private var ids: Set<String>
+        init(_ ids: [String]) { self.ids = Set(ids) }
+        func contains(_ id: String) -> Bool { lock.lock(); defer { lock.unlock() }; return ids.contains(id) }
+        func set(_ id: String, _ on: Bool) -> [String] {
+            lock.lock(); defer { lock.unlock() }
+            if on { ids.insert(id) } else { ids.remove(id) }
+            return Array(ids)
+        }
+    }
+    private let approved = Approved(UserDefaults.standard.stringArray(forKey: AudioSyncTool.approvedKey) ?? [])
+    private var announcedWaiting: Set<String> = []
     private var on: Bool
     private weak var hub: IslandHub?
     private let tap = SystemAudioTap()
@@ -48,6 +65,7 @@ final class AudioSyncTool: ObservableObject, IslandTool {
     var statusLine: String {
         guard on else { return "Off" }
         guard streaming else { return status }
+        if let waiting = listeners.first(where: { !$0.approved }) { return "\(waiting.name) wants to listen" }
         return listeners.isEmpty ? "Waiting for iPhone" : "Streaming to \(listeners.count)"
     }
 
@@ -74,8 +92,10 @@ final class AudioSyncTool: ObservableObject, IslandTool {
         guard !streaming else { return }
         let server = StreamServer()
         server.gain = Float(gain)
+        let approved = self.approved
+        server.isApproved = { approved.contains($0) }
         server.onListenersChanged = { [weak self] list in
-            Task { @MainActor in self?.listeners = list; self?.publish() }
+            Task { @MainActor in self?.listeners = list; self?.announceWaiting(); self?.publish() }
         }
         server.onStateChanged = { [weak self] s in
             Task { @MainActor in self?.status = s; self?.publish() }
@@ -93,6 +113,23 @@ final class AudioSyncTool: ObservableObject, IslandTool {
             status = error.localizedDescription
         }
         publish()
+    }
+
+    /// Lets a device hear this Mac (or stops it). It takes effect at the device's next hello, within a second.
+    func setApproved(_ deviceID: String, _ on: Bool) {
+        UserDefaults.standard.set(approved.set(deviceID, on), forKey: Self.approvedKey)
+        objectWillChange.send()
+    }
+
+    func isApproved(_ deviceID: String) -> Bool { approved.contains(deviceID) }
+
+    /// A pop-up the first time a new device asks to listen, pointing at where to allow it.
+    private func announceWaiting() {
+        for l in listeners where !l.approved && !announcedWaiting.contains(l.deviceID) {
+            announcedWaiting.insert(l.deviceID)
+            hub?.showAlert(IslandAlert(symbol: symbol, tint: .white, title: "\(l.name) wants to listen",
+                                       subtitle: "Allow it in Apps \u{203A} Audio Sync", seconds: 7))
+        }
     }
 
     private func end() {
@@ -133,13 +170,25 @@ struct AudioSyncSettingsView: View {
                     .foregroundStyle(.white.opacity(0.6))
             }
             if !tool.listeners.isEmpty {
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 5) {
                     ForEach(tool.listeners) { l in
-                        Label("\(l.name)  \(l.endpoint)", systemImage: "iphone")
-                            .font(.system(size: 11)).foregroundStyle(.white.opacity(0.75))
+                        HStack(spacing: 8) {
+                            Label(l.name, systemImage: "iphone")
+                                .font(.system(size: 11)).foregroundStyle(.white.opacity(0.8))
+                            Text(l.approved ? "Listening" : "Waiting for you to allow it")
+                                .font(.system(size: 10)).foregroundStyle(.white.opacity(0.45))
+                            Spacer(minLength: 0)
+                            PillButton(title: l.approved ? "Remove" : "Allow",
+                                       symbol: l.approved ? "xmark" : "checkmark") {
+                                tool.setApproved(l.deviceID, !l.approved)
+                            }
+                        }
                     }
                 }
             }
+            Text("Only devices you allow hear this Mac. Audio isn\u{2019}t encrypted, so use it on a network you trust.")
+                .font(.system(size: 10))
+                .foregroundStyle(.white.opacity(0.4))
             Text("The iPhone app is in ~/Documents/Claude/AudioSync (install it from Xcode). Needs macOS to allow system audio and local network for Island the first time.")
                 .font(.system(size: 10))
                 .foregroundStyle(.white.opacity(0.4))

@@ -50,7 +50,7 @@ enum TaggerComparison {
             keyed.append((c, k))
         }
         let list = (only == nil ? songs : quickSongs) + extra
-        guard let giphy = UserDefaults.standard.string(forKey: "giphyAPIKey"), !giphy.isEmpty else {
+        guard let giphy = Secrets.get("giphyAPIKey") else {
             print("The GIPHY key is needed: save it in Island → Apps → Song GIFs first.")
             return 1
         }
