@@ -378,3 +378,17 @@ Legend: 🟢 change · 🐞 issue · 🔍 debugging · 💡 decision
 
 - ✅ AudioSyncPhone and AudioSyncMac build (xcodebuild, unsigned). Island built and relaunched.
 - ⏭️ **Not tested live.** Turning Audio Sync on asks macOS for System Audio Recording permission (the owner's click), and the iPhone needs reinstalling from Xcode with it plugged in. It showed as unavailable.
+
+### Tests, breakage, security, performance (20:21–20:40)
+- 🟢 Local git repo with a commit per phase. 37 new unit tests in `Tests/IslandTests` (95 in all), run them with `scripts/test-all.sh`.
+- 🟢 **Breakage.** The one crash report (17:42, missing speech usage text) was already fixed. A second copy of Island now quits. An empty audio buffer during a device switch can no longer crash the Audio Sync tap.
+- 🟢 **Security.**
+  - API keys moved from preferences into the Keychain (`Hub/Secrets.swift`), migrated automatically.
+  - Audio Sync only streams to devices the owner allows, with a test (`AudioSyncServerTests`). The phone app sends its own id.
+- 🟡 **Performance.** App name lookups are cached, and app audio is polled every 4 s while closed. Closed CPU is still about 5%.
+  - A sample shows the biggest remaining Island cost is `ChatCompletionMonitor` (AI Updates' accessibility polling, about 7% of the main thread).
+  - Awareness's mic processing runs on audio threads.
+- ⏭️ **Next:**
+  - Slow down AI Updates' polling while chats are idle.
+  - Hardened runtime and notarization come with packaging, which waits on the owner's $99 decision.
+  - Then the custom tool kit, Timer and Prompter.
