@@ -138,3 +138,10 @@ Dates are in Pacific Time (America/Los_Angeles). The format loosely follows [Kee
 
 ### Fixed
 - Automatic mic selection could pick the headphone-jack mic instead of the built-in mic.
+
+## 9 Dec 2026
+- **Timer** (new in Apps): one-tap timers (1 to 60 min), Pomodoro (focus, short breaks, a long break every few rounds, optionally starting the next by itself), and break reminders every 20 to 90 minutes of use. A running timer shows beside the notch (a ring, and time left) and in Active; it survives Island restarting.
+- **Faster while closed:** the music bars animate in Core Animation instead of redrawing the island every frame; AI Updates reads chat windows every 4 to 6 s instead of 2; app names are cached; the hover check is skipped when the pointer is far from the notch. About 11% CPU down to 8% with music playing.
+- **Safer:** API keys moved into the Keychain; Audio Sync only streams to phones you allow.
+- **Sturdier:** a second copy of Island quits; an empty audio buffer can't crash Audio Sync.
+- The old standalone Behind Me app no longer opens at login (its menu bar icon is gone); Behind Me inside Island is unchanged.

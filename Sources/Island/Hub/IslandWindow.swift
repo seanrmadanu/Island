@@ -151,6 +151,7 @@ final class IslandWindowController {
             if pin == "held" { hub.showHeld(by: "syncType"); return }
             if !hub.expanded { hub.expand() }
             if pin == "apps", hub.page != .apps { hub.open(.apps) }
+            if pin.hasPrefix("tool:"), hub.page != .tool(String(pin.dropFirst(5))) { hub.open(.tool(String(pin.dropFirst(5)))) }
             return
         }
         let p = NSEvent.mouseLocation

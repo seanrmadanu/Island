@@ -90,8 +90,8 @@ struct IslandRootView: View {
         case .collapsed:
             Color.clear
         case .compact:
-            if hub.compactItem != nil || hub.workingAgent != nil {
-                CompactContent(item: hub.compactItem, agent: hub.workingAgent, metrics: metrics)
+            if hub.compactItem != nil || hub.workingAgent != nil || hub.countdown != nil {
+                CompactContent(item: hub.compactItem, agent: hub.workingAgent, countdown: hub.countdown, metrics: metrics)
                     .transition(IslandContent.transition)
             }
         case .alert:
@@ -127,6 +127,8 @@ private struct CompactContent: View {
     let item: MediaItem?
     /// An AI working on Island (see `AgentWork`): the "line" loader takes the artwork's place.
     let agent: String?
+    /// A running timer: shown ahead of what's playing.
+    var countdown: IslandCountdown? = nil
     let metrics: IslandMetrics
 
     var body: some View {
@@ -135,6 +137,8 @@ private struct CompactContent: View {
             Group {
                 if let agent {
                     LineSpinner(spinning: true).help("\(agent) is working on Island")
+                } else if let countdown {
+                    CountdownRing(countdown: countdown, size: art)
                 } else if let item {
                     ProgressArtwork(item: item, size: art)
                 }
@@ -144,11 +148,50 @@ private struct CompactContent: View {
             Group {
                 if let agent {
                     AgentMark(name: agent)
+                } else if let countdown {
+                    CountdownText(countdown: countdown)
                 } else if item != nil {
                     PlayingBars()
                 }
             }
             .frame(width: metrics.ear, height: metrics.notch.height)
+        }
+    }
+}
+
+/// The timer's ring beside the notch, filling as time passes.
+private struct CountdownRing: View {
+    let countdown: IslandCountdown
+    let size: CGFloat
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { ctx in
+            ZStack {
+                Circle().stroke(countdown.tint.opacity(0.25), lineWidth: 2.5)
+                Circle().trim(from: 0, to: 1 - countdown.progress(at: ctx.date))
+                    .stroke(countdown.tint, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                Image(systemName: countdown.symbol)
+                    .font(.system(size: size * 0.42, weight: .bold))
+                    .foregroundStyle(countdown.tint)
+            }
+            .frame(width: size, height: size)
+            .opacity(countdown.pausedLeft != nil ? 0.5 : 1)
+        }
+    }
+}
+
+/// Time left, on the right of the notch.
+private struct CountdownText: View {
+    let countdown: IslandCountdown
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { ctx in
+            Text(FocusTimer.clock(countdown.left(at: ctx.date)))
+                .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                .foregroundStyle(countdown.tint.opacity(countdown.pausedLeft != nil ? 0.5 : 1))
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
         }
     }
 }

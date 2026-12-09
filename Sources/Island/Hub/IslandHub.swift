@@ -57,6 +57,18 @@ struct IslandAlert: Equatable {
     var token = UUID()
 }
 
+/// A countdown shown beside the notch while the island is closed (the Timer's): a ring on the left, time left on the right.
+struct IslandCountdown: Equatable {
+    var symbol: String
+    var tint: Color
+    var length: TimeInterval
+    var endsAt: Date?
+    var pausedLeft: TimeInterval?
+
+    func left(at now: Date) -> TimeInterval { pausedLeft ?? max(0, (endsAt ?? now).timeIntervalSince(now)) }
+    func progress(at now: Date) -> Double { length > 0 ? min(1, max(0, 1 - left(at: now) / length)) : 1 }
+}
+
 /// Something a tool told you about, kept for the notifications list under the Active stack.
 struct IslandEvent: Identifiable, Equatable {
     let id = UUID()
@@ -94,6 +106,9 @@ final class IslandHub: ObservableObject {
     @Published var loginError: String?
     /// Who is working on Island right now (Claude rebuilding or testing it), from `AgentWork`. Checked every second.
     @Published private(set) var workingAgent: String?
+    @Published private(set) var countdown: IslandCountdown?
+
+    func setCountdown(_ c: IslandCountdown?) { if c != countdown { countdown = c } }
     private var agentTimer: Timer?
 
     let nowPlaying = NowPlaying()
@@ -119,7 +134,7 @@ final class IslandHub: ObservableObject {
     var display: Display {
         if expanded { return .page(page) }
         if alert != nil { return .alert }
-        return compactItem != nil || workingAgent != nil ? .compact : .collapsed
+        return compactItem != nil || workingAgent != nil || countdown != nil ? .compact : .collapsed
     }
 
     /// What the closed island shows beside the notch: the first source that is playing.

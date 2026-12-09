@@ -12,7 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         installEditMenu()
         // Add new tools here.
         hub.install(planned: Self.plannedTools)
-        hub.install(tools: [AwarenessTool(), BehindMeTool(), AirMouseTool(), hub.gifs, AILimitsTool(), AIUpdatesTool(), SyncTypeTool(), AudioSyncTool(),
+        hub.install(tools: [AwarenessTool(), BehindMeTool(), AirMouseTool(), hub.gifs, AILimitsTool(), AIUpdatesTool(), TimerTool(), SyncTypeTool(), AudioSyncTool(),
                             AppLauncherTool(id: "nova", name: "Nova", symbol: "waveform.circle.fill",
                                             tint: Color(red: 0.3, green: 0.55, blue: 1.0),
                                             blurb: "Voice assistant: say \u{201C}Hey Nova\u{201D} and it does things on your Mac (local Ollama or cloud model) and answers out loud.",
