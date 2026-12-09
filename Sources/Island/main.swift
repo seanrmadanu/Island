@@ -19,6 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                             appPath: "~/Documents/Projects/Nova/build/Nova.app",
                                             bundleID: "com.seanmadanu.nova",
                                             projectFolder: "~/Documents/Projects/Nova")])
+        hub.install(toolKit: ToolKit())
         let window = IslandWindowController(hub: hub)
         window.start()
         self.window = window

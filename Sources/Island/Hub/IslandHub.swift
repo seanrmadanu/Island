@@ -186,10 +186,25 @@ final class IslandHub: ObservableObject {
 
     func shutdown() {
         tools.forEach { $0.stop() }
+        toolKit?.stop()
         volumes.stop()
     }
 
-    func tool(_ id: String) -> IslandTool? { tools.first { $0.id == id } }
+    func tool(_ id: String) -> IslandTool? { tools.first { $0.id == id } ?? (id == toolKit?.id ? toolKit : nil) }
+
+    /// The "Make a tool" page (a tile at the end of Apps, not a tool you switch on).
+    private(set) var toolKit: ToolKit?
+
+    func install(toolKit kit: ToolKit) {
+        toolKit = kit
+        kit.start(hub: self)
+    }
+
+    /// Custom tools from the Tools folder, after the built-in ones. Already started by the tool kit.
+    func setCustomTools(_ custom: [IslandTool]) {
+        tools = tools.filter { !$0.id.hasPrefix("custom.") } + custom
+        objectWillChange.send()
+    }
 
     /// Music and video sources for the right-hand column.
     var mediaItems: [MediaItem] { MediaItem.list(sources: volumes.sources, tracks: nowPlaying.tracks) }

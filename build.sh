@@ -35,6 +35,9 @@ if ! xcrun -sdk macosx metallib "${airs[@]}" -o "$APP/Contents/Resources/default
   echo "error: couldn't link the shaders into default.metallib" >&2
   exit 1
 fi
+# The custom tool guide (copied next to people's tools as AGENTS.md) and the example tools.
+cp docs/TOOLS.md "$APP/Contents/Resources/TOOLS.md"
+cp -R ExampleTools "$APP/Contents/Resources/ExampleTools"
 # Signed with the Apple Development certificate (not ad-hoc), so macOS keeps Camera, Microphone and
 # Accessibility permission across rebuilds. Falls back to ad-hoc when there is no certificate.
 IDENTITY="${SIGN_IDENTITY:-Apple Development}"

@@ -1,0 +1,11 @@
+{
+  "name": "Battery",
+  "symbol": "battery.75percent",
+  "description": "Shows the battery level on its tile and pops up when it drops below the level you pick. An example of an Island tool: a folder with tool.json and a small script.",
+  "run": "battery.sh",
+  "settings": [
+    { "key": "below", "label": "Warn below", "type": "choice", "options": ["10", "20", "30", "50"], "default": "20" },
+    { "key": "charging", "label": "Say when charging starts", "type": "toggle", "default": true }
+  ],
+  "buttons": [ { "id": "check", "label": "Check now" } ]
+}

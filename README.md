@@ -62,3 +62,10 @@ Awareness (Sources/Island/Tools/Awareness) is the example.
 
 Settings for Awareness are still in ~/Library/Application Support/Awareness/config.json, so the old
 app's settings carry over.
+
+## Custom tools
+
+Anyone can add a tool without touching Island's code: a folder in `~/Library/Application Support/Island/Tools/`
+with a `tool.json` and a program (bash, Python, Swift, anything). The format is in [docs/TOOLS.md](docs/TOOLS.md),
+and `ExampleTools/battery` is a complete example. In Island, Apps › Make a tool copies a ready-made prompt for your
+AI and opens the folder.

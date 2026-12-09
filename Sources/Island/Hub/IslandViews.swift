@@ -1459,6 +1459,10 @@ private struct AppsPage: View {
                     ForEach(hub.plannedTools) { t in
                         PlannedTile(tool: t)
                     }
+                    if let kit = hub.toolKit {
+                        Button { hub.open(.tool(kit.id)) } label: { ToolTile(tool: kit) }
+                            .buttonStyle(.plain)
+                    }
                 }
                 .padding(.top, 8)
             }
