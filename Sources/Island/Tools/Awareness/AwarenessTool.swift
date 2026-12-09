@@ -344,6 +344,18 @@ final class AwarenessTool: ObservableObject, IslandTool {
     var isOn: Bool { !paused }
     func setOn(_ on: Bool) { if on == paused { setPaused(!on) } }
 
+    /// The Prompter needs the speech recognizer to itself (macOS runs one on-device recognition per app), so
+    /// Awareness stops listening while it runs and starts again after. Doesn't change the saved on/off.
+    func lendSpeech(_ lend: Bool) {
+        guard !paused else { return }
+        if lend {
+            stopListening()
+            setStatus("Paused while Prompter listens", ok: true)
+        } else {
+            requestPermissionsThenStart()
+        }
+    }
+
     func setPaused(_ value: Bool) {
         paused = value
         UserDefaults.standard.set(value, forKey: "awarenessPaused")

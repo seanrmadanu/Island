@@ -145,3 +145,4 @@ Dates are in Pacific Time (America/Los_Angeles). The format loosely follows [Kee
 - **Safer:** API keys moved into the Keychain; Audio Sync only streams to phones you allow.
 - **Sturdier:** a second copy of Island quits; an empty audio buffer can't crash Audio Sync.
 - The old standalone Behind Me app no longer opens at login (its menu bar icon is gone); Behind Me inside Island is unchanged.
+- **Prompter** (new in Apps): paste a script and press Start. It hangs just under the notch, by the camera, listens on the Mac (nothing is sent anywhere) and scrolls to keep up as you read: said words dim, the next word is highlighted, chatter that isn't in the script is ignored, and re-reading a line takes it back. Click a line to jump to it. Awareness pauses its listening while the Prompter runs (macOS gives each app one on-device recognizer) and starts again after.
