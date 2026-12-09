@@ -7,8 +7,25 @@ import Foundation
 public enum ClaudeStatusLine {
     public static let settingsFile = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(".claude/settings.json")
-    public static let defaultScript = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Documents/Island/scripts/claude-statusline.sh").path
+    /// The script in Island's source folder when there is one (a developer's Mac), else Island's own copy in
+    /// Application Support (see `ensureScript`), so a packaged Island works on anyone's Mac.
+    public static let defaultScript: String = {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let source = home.appendingPathComponent("Documents/Island/scripts/claude-statusline.sh").path
+        if FileManager.default.fileExists(atPath: source) { return source }
+        return home.appendingPathComponent("Library/Application Support/Island/claude-statusline.sh").path
+    }()
+
+    /// Puts the script at `defaultScript` from the app bundle when it isn't there yet (or is out of date).
+    public static func ensureScript() {
+        guard let bundled = Bundle.main.url(forResource: "claude-statusline", withExtension: "sh"),
+              let data = try? Data(contentsOf: bundled) else { return }
+        let dest = URL(fileURLWithPath: defaultScript)
+        guard (try? Data(contentsOf: dest)) != data else { return }
+        try? FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: dest, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dest.path)
+    }
 
     public enum State: Equatable, Sendable {
         /// No status line, or no settings file yet.

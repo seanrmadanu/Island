@@ -128,6 +128,7 @@ final class AILimitsTool: ObservableObject, IslandTool {
     /// Pressed by the owner: adds Island's status line (keeping any other one, with a backup), then re-reads.
     func setUpClaude() {
         do {
+            ClaudeStatusLine.ensureScript()
             claudeSetup = try ClaudeStatusLine.installInSettingsFile(script: Self.script)
             setupError = nil
             NSLog("[AILimits] Claude Code status line set up in ~/.claude/settings.json")

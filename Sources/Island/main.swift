@@ -11,18 +11,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         installEditMenu()
         // Add new tools here.
-        hub.install(planned: Self.plannedTools)
-        hub.install(tools: [AwarenessTool(), BehindMeTool(), AirMouseTool(), hub.gifs, AILimitsTool(), AIUpdatesTool(), TimerTool(), PrompterTool(), SyncTypeTool(), AudioSyncTool(),
-                            AppLauncherTool(id: "nova", name: "Nova", symbol: "waveform.circle.fill",
-                                            tint: Color(red: 0.3, green: 0.55, blue: 1.0),
-                                            blurb: "Voice assistant: say \u{201C}Hey Nova\u{201D} and it does things on your Mac (local Ollama or cloud model) and answers out loud.",
-                                            appPath: "~/Documents/Projects/Nova/build/Nova.app",
-                                            bundleID: "com.seanmadanu.nova",
-                                            projectFolder: "~/Documents/Projects/Nova")])
+        // Tools that live in the owner's own project folders only show when those folders are on this Mac.
+        hub.install(planned: Self.plannedTools.filter { Self.exists($0.path) })
+        var tools: [IslandTool] = [AwarenessTool(), BehindMeTool()]
+        if Self.exists("~/Documents/Projects/AirMouse") { tools.append(AirMouseTool()) }
+        tools += [hub.gifs, AILimitsTool(), AIUpdatesTool(), TimerTool(), PrompterTool(), SyncTypeTool(), AudioSyncTool()]
+        if Self.exists("~/Documents/Projects/Nova") {
+            tools.append(AppLauncherTool(id: "nova", name: "Nova", symbol: "waveform.circle.fill",
+                                         tint: Color(red: 0.3, green: 0.55, blue: 1.0),
+                                         blurb: "Voice assistant: say \u{201C}Hey Nova\u{201D} and it does things on your Mac (local Ollama or cloud model) and answers out loud.",
+                                         appPath: "~/Documents/Projects/Nova/build/Nova.app",
+                                         bundleID: "com.seanmadanu.nova",
+                                         projectFolder: "~/Documents/Projects/Nova"))
+        }
+        hub.install(tools: tools)
         hub.install(toolKit: ToolKit())
         let window = IslandWindowController(hub: hub)
         window.start()
         self.window = window
+    }
+
+    static func exists(_ path: String) -> Bool {
+        FileManager.default.fileExists(atPath: (path as NSString).expandingTildeInPath)
     }
 
     /// Tools found in Sean's project folders that can't run yet: shown in Apps with their stage.

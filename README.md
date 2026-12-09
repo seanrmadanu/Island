@@ -69,3 +69,17 @@ Anyone can add a tool without touching Island's code: a folder in `~/Library/App
 with a `tool.json` and a program (bash, Python, Swift, anything). The format is in [docs/TOOLS.md](docs/TOOLS.md),
 and `ExampleTools/battery` is a complete example. In Island, Apps › Make a tool copies a ready-made prompt for your
 AI and opens the folder.
+
+## Installing Island on another Mac
+
+`scripts/package.sh` makes `build/Island-<version>.dmg`. On the other Mac: open the DMG, drag Island to
+Applications, and open it. Island needs macOS 14.2 or later and a Mac with a notch (it also works below the menu
+bar on other screens).
+
+Until Island is signed with a Developer ID and notarized, macOS says it "could not verify" Island the first time.
+Open System Settings › Privacy & Security, scroll down, and press **Open Anyway** (within about an hour of trying to
+open it). With an Apple Developer Program membership, `SIGN_IDENTITY="Developer ID Application: …"
+NOTARY_PROFILE=island scripts/package.sh` signs and notarizes it so it opens with no warning.
+
+Each tool asks for its own permission the first time it's switched on (microphone, camera, Accessibility,
+speech recognition, screen and system audio recording).

@@ -37,6 +37,7 @@ if ! xcrun -sdk macosx metallib "${airs[@]}" -o "$APP/Contents/Resources/default
 fi
 # The custom tool guide (copied next to people's tools as AGENTS.md) and the example tools.
 cp docs/TOOLS.md "$APP/Contents/Resources/TOOLS.md"
+cp scripts/claude-statusline.sh "$APP/Contents/Resources/claude-statusline.sh"
 cp -R ExampleTools "$APP/Contents/Resources/ExampleTools"
 # Signed with the Apple Development certificate (not ad-hoc), so macOS keeps Camera, Microphone and
 # Accessibility permission across rebuilds. Falls back to ad-hoc when there is no certificate.
