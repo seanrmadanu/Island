@@ -24,7 +24,8 @@ Alerts (like Awareness's "Hey, someone's calling you") drop out of the notch on 
 ./build.sh install   # build, copy to /Applications, launch (needed for Open at login)
 ./build.sh run       # build and run in this terminal, with logs
 ./build.sh test      # Awareness's DSP self-test
-swift test --scratch-path /tmp/island-test-build --filter IslandLimitsTests   # AI Limits unit tests
+scripts/test-all.sh  # every unit test (95) plus the Awareness self-test
+swift test --scratch-path /tmp/island-test-build --filter IslandTests   # just the app's own logic
 Island.app/Contents/MacOS/Island --demo   # shows one Awareness test alert, no mic
 ```
 

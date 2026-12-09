@@ -20,6 +20,11 @@ struct IslandMetrics: Equatable {
            let right = screen.auxiliaryTopRightArea {
             size = CGSize(width: screen.frame.width - left.width - right.width, height: screen.safeAreaInsets.top)
         }
+        self.init(notch: size)
+    }
+
+    /// `notch` is the camera notch's size, or zero on a screen without one.
+    init(notch size: CGSize) {
         hasNotch = size.width > 0 && size.height > 0
         notch = hasNotch ? size : CGSize(width: 190, height: 26)
     }

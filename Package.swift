@@ -39,5 +39,8 @@ let package = Package(
         .testTarget(name: "AIUpdatesCoreTests", dependencies: ["AIUpdatesCore"]),
         // `swift test --filter SyncTypeCoreTests` checks syncType's hotkey and field rules.
         .testTarget(name: "SyncTypeCoreTests", dependencies: ["SyncTypeCore"]),
+        // `swift test --filter IslandTests` checks the app's own logic (sizes, sky, weather, Audio Sync packets,
+        // limit resets, the AI-working signal, song tags, GIF matching) through `@testable import Island`.
+        .testTarget(name: "IslandTests", dependencies: ["Island"]),
     ]
 )

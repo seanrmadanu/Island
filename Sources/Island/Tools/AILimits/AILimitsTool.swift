@@ -18,7 +18,7 @@ final class AILimitsTool: ObservableObject, IslandTool {
     /// Resets already announced ("Claude.5h.<time>"), so a relaunch doesn't announce them again.
     static let announcedKey = "aiLimits.announcedResets"
     /// A reset is only worth a pop-up when the limit was nearly used up.
-    static let alertFrom: Double = 80
+    nonisolated static let alertFrom: Double = 80
     static let intervals: [Double] = [1, 5, 15, 30]
     static let script = ClaudeStatusLine.defaultScript
     static var settingsLine: String {
@@ -86,25 +86,33 @@ final class AILimitsTool: ObservableObject, IslandTool {
     /// 30 minutes count, so a stale reading from days ago doesn't pop up.
     private func checkResets() {
         guard on, resetAlerts, let hub else { return }
-        var announced = Set(UserDefaults.standard.stringArray(forKey: Self.announcedKey) ?? [])
-        let before = announced.count
-        let now = Date()
-        let apps: [(String, UsageLimits?)] = [("Claude", hub.glance.claudeLimits), ("ChatGPT", hub.glance.codexLimits)]
+        var announced = UserDefaults.standard.stringArray(forKey: Self.announcedKey) ?? []
+        let due = Self.dueResets(apps: [("Claude", hub.glance.claudeLimits), ("ChatGPT", hub.glance.codexLimits)],
+                                 announced: Set(announced))
+        guard !due.isEmpty else { return }
+        for r in due {
+            announced.append(r.id)
+            hub.showAlert(IslandAlert(symbol: symbol, tint: .white, title: "\(r.app) limit reset",
+                                      subtitle: "Your \(r.label) limit is back to full", seconds: 7))
+        }
+        UserDefaults.standard.set(Array(announced.suffix(40)), forKey: Self.announcedKey)
+    }
+
+    struct DueReset: Equatable { let id: String; let app: String; let label: String }
+
+    /// Windows that reset in the last 30 minutes after being at least `alertFrom`% used, and weren't announced yet.
+    nonisolated static func dueResets(apps: [(String, UsageLimits?)], announced: Set<String>, now: Date = Date()) -> [DueReset] {
+        var due: [DueReset] = []
         for (app, limits) in apps {
             let windows: [(String, String, UsageLimits.Window?)] = [("5h", "5-hour", limits?.fiveHour), ("week", "weekly", limits?.weekly)]
             for (key, label, w) in windows {
                 guard let w, let reset = w.resetsAt, reset < now, now.timeIntervalSince(reset) < 30 * 60,
-                      w.usedPercent >= Self.alertFrom else { continue }
+                      w.usedPercent >= alertFrom else { continue }
                 let id = "\(app).\(key).\(Int(reset.timeIntervalSince1970))"
-                guard !announced.contains(id) else { continue }
-                announced.insert(id)
-                hub.showAlert(IslandAlert(symbol: symbol, tint: .white, title: "\(app) limit reset",
-                                          subtitle: "Your \(label) limit is back to full", seconds: 7))
+                if !announced.contains(id) { due.append(DueReset(id: id, app: app, label: label)) }
             }
         }
-        if announced.count != before {
-            UserDefaults.standard.set(Array(announced.suffix(40)), forKey: Self.announcedKey)
-        }
+        return due
     }
 
     func makeSettingsView() -> AnyView { AnyView(AILimitsSettingsView(tool: self, glance: hub?.glance)) }

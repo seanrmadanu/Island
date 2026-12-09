@@ -19,7 +19,7 @@ enum AgentWork {
     }
 
     /// Who is working on Island now, or nil.
-    static func current(now: Date = Date()) -> String? {
+    static func current(now: Date = Date(), file: URL = AgentWork.file) -> String? {
         guard let data = try? Data(contentsOf: file),
               let entry = try? JSONDecoder().decode(Entry.self, from: data),
               now.timeIntervalSince1970 - entry.updated < staleAfter else { return nil }
