@@ -1,0 +1,63 @@
+# Island
+
+A Dynamic Island for the MacBook's camera notch, and the home for every tool built for this Mac.
+Tools live inside the island instead of each having its own menu bar icon. Island has no menu bar
+icon and no Dock icon.
+
+## Using it
+
+Move the pointer onto the notch. The island grows out of it:
+
+- **Left:** the time and date.
+- **Middle:** active tasks, one row per running tool (for example "Listening for "Sean""). Click a row to open that tool's settings.
+- **Right:** what's playing in Music or Spotify, with previous, play/pause and next. Under it, a stack with one row per app that is making sound, each with − and + to turn that app alone down or up (0% to 150%).
+- **Apps (grid icon, top right):** every tool built so far. Click one for its settings. This page also has "Open Island at login" and "Quit Island".
+
+Move the pointer away and it tucks back into the notch. While you type in a field it stays open;
+press Esc or click elsewhere to let it close.
+
+Alerts (like Awareness's "Hey, someone's calling you") drop out of the notch on their own.
+
+## Build
+
+```
+./build.sh install   # build, copy to /Applications, launch (needed for Open at login)
+./build.sh run       # build and run in this terminal, with logs
+./build.sh test      # Awareness's DSP self-test
+swift test --scratch-path /tmp/island-test-build --filter IslandLimitsTests   # AI Limits unit tests
+Island.app/Contents/MacOS/Island --demo   # shows one Awareness test alert, no mic
+```
+
+Needs macOS 14.2 or later.
+
+## Permissions macOS will ask for
+
+| Permission | Why |
+|---|---|
+| Microphone, Speech Recognition | Awareness listening for your name (on-device only) |
+| Screen & System Audio Recording | Per-app volume. Asked the first time you press − or + |
+| Automation (Music, Spotify) | Reading the current track and play/pause/skip |
+| Accessibility (optional) | Play/pause/skip for anything else (a browser tab), sent as media keys |
+
+Island is ad-hoc signed, so macOS may ask again after each rebuild.
+
+## Honest limits
+
+- **Now playing:** macOS has no public now-playing API, and since macOS 15.4 the private one only
+  answers Apple's own apps. Island shows track details for Music and Spotify. For other sources
+  (YouTube in a browser, video apps) it shows "Playing in <app>" and the buttons send media keys.
+- **Per-app volume** uses Core Audio process taps (macOS 14.2+). At 100% nothing is tapped. Below or
+  above 100%, the app's sound is routed through Island, which adds a few milliseconds of delay.
+  Safari's sound comes from a shared WebKit process, so its row may also cover other WebKit apps.
+  Volumes reset when Island quits.
+- **Awareness direction:** the built-in mic is one channel, so alerts can't say where the voice came from.
+
+## Adding a tool
+
+Make a class that conforms to `IslandTool` (Sources/Island/Hub/IslandHub.swift): a name, icon,
+`start(hub:)`, `stop()` and a SwiftUI settings view. Add it to the list in `main.swift`. A tool can
+post a row to the middle column with `hub.setActivity(...)` and drop an alert with `hub.showAlert(...)`.
+Awareness (Sources/Island/Tools/Awareness) is the example.
+
+Settings for Awareness are still in ~/Library/Application Support/Awareness/config.json, so the old
+app's settings carry over.

@@ -1,0 +1,572 @@
+import AppKit
+import AVFoundation
+import AwarenessCore
+import SwiftUI
+
+/// Awareness: listens for your name or "excuse me" while you wear headphones, and drops an alert
+/// out of the notch. It used to be its own menu bar app; now it lives in the island.
+@MainActor
+final class AwarenessTool: ObservableObject, IslandTool {
+    let id = "awareness"
+    let name = "Awareness"
+    let symbol = "ear.fill"
+    let tint = Color.orange
+
+    @Published private(set) var config = ConfigStore.load()
+    @Published private(set) var paused = UserDefaults.standard.bool(forKey: "awarenessPaused")
+    @Published private(set) var statusText = "Starting\u{2026}"
+    @Published private(set) var statusOK = true
+    @Published private(set) var lastHeard: String?
+    @Published private(set) var inputs: [InputDevice] = []
+    @Published private(set) var hasDirection = false
+    @Published private(set) var canCalibrate = false
+
+    private weak var hub: IslandHub?
+    private var capture: AudioCapture?
+    private var speech: SpeechListener?
+    private var knocks: KnockDetector?
+    private var estimator: DirectionEstimator?
+    private var micChannels: [Int] = []
+    private let dspQueue = DispatchQueue(label: "awareness.dsp", qos: .userInitiated)
+    private var lastAlert = Date.distantPast
+    /// Last alert per word ("name", "hi", "yo", ...), so a quick "hi ... hello" still alerts twice.
+    private var lastAlertByWord: [String: Date] = [:]
+    private var calibrating = false
+    private var startedAt = Date()
+
+    var statusLine: String {
+        if paused { return "Paused" }
+        return statusOK ? "Listening" : "Needs attention"
+    }
+
+    func start(hub: IslandHub) {
+        self.hub = hub
+        Log.write("Awareness starting (in Island)")
+        inputs = AudioDevices.inputDevices()
+        publishActivity()
+        if CommandLine.arguments.contains("--demo") {
+            // Shows one test alert without touching the microphone. Handy for checking the animation.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.testAlert() }
+            return
+        }
+        // Switched off: don't touch the microphone until it's switched back on.
+        guard !paused else { setStatus("Paused", ok: true); return }
+        requestPermissionsThenStart()
+    }
+
+    func stop() {
+        stopListening()
+    }
+
+    func makeSettingsView() -> AnyView {
+        AnyView(AwarenessSettingsView(tool: self))
+    }
+
+    // MARK: - Permissions and lifecycle
+
+    private func requestPermissionsThenStart() {
+        AVCaptureDevice.requestAccess(for: .audio) { micGranted in
+            DispatchQueue.main.async {
+                guard micGranted else {
+                    self.setStatus("Microphone access is off. Allow Island in System Settings > Privacy & Security > Microphone.", ok: false)
+                    return
+                }
+                SpeechListener.requestAuthorization { speechGranted in
+                    guard speechGranted else {
+                        self.setStatus("Speech recognition is off. Allow Island in System Settings > Privacy & Security > Speech Recognition.", ok: false)
+                        return
+                    }
+                    self.startListening()
+                }
+            }
+        }
+    }
+
+    private func startListening() {
+        stopListening()
+        inputs = AudioDevices.inputDevices()
+        guard !paused else { setStatus("Paused", ok: true); return }
+
+        guard let device = AudioDevices.choose(preferred: config.inputDevice) else {
+            setStatus("No microphone found", ok: false)
+            return
+        }
+        Log.write("Inputs available: " + inputs.map { "\($0.name) (\($0.channels) ch)" }.joined(separator: ", "))
+
+        let capture = AudioCapture()
+        startedAt = Date()
+        capture.onConfigurationChange = { [weak self] in
+            DispatchQueue.main.async {
+                // Starting an engine can itself post a change; only react to later ones (unplugging etc.).
+                guard let self, Date().timeIntervalSince(self.startedAt) > 2 else { return }
+                Log.write("Audio configuration changed; restarting")
+                self.startListening()
+            }
+        }
+        do {
+            try capture.start(device: device)
+        } catch {
+            setStatus("Could not open \(device.name): \(error.localizedDescription)", ok: false)
+            return
+        }
+        let channels = capture.channelCount
+
+        // Mic layout: config first, then a device preset. Built-in mics give one channel: no direction.
+        let preset = MicArrayPreset.preset(deviceName: device.name, channelCount: channels)
+        var positions = config.micPositions ?? preset?.positions
+        var mics = config.micChannels ?? preset?.micChannels ?? Array(0..<channels)
+        if let p = positions, p.count != mics.count || mics.contains(where: { $0 >= channels }) {
+            Log.write("micPositions/micChannels don't match the device's \(channels) channels; direction finding off")
+            positions = nil
+        }
+        if positions == nil { mics = Array(0..<channels) }
+        micChannels = mics
+        capture.mixChannels = mics
+        capture.speechChannel = config.speechChannel ?? preset?.speechChannel
+
+        if let positions, positions.count >= 2 {
+            let est = DirectionEstimator(positions: positions, sampleRate: capture.sampleRate)
+            estimator = est
+            hasDirection = true
+            canCalibrate = !est.isCollinear
+        } else {
+            estimator = nil
+            hasDirection = false
+            canCalibrate = false
+        }
+
+        let listener: SpeechListener
+        do {
+            listener = try SpeechListener(localeID: config.locale, phrases: config.triggerPhrases,
+                                          greetings: config.greetingsEnabled ? config.greetingPhrases : [],
+                                          sampleRate: capture.sampleRate,
+                                          allowServer: config.allowServerRecognition)
+        } catch {
+            capture.stop()
+            setStatus(error.localizedDescription, ok: false)
+            return
+        }
+        listener.onHit = { [weak self] hit in
+            DispatchQueue.main.async { self?.handle(hit) }
+        }
+        listener.onStatus = { message in Log.write(message) }
+        listener.onDebug = { message in Log.write(message) }
+        var knockDetector: KnockDetector?
+        if config.knocksEnabled {
+            do {
+                let detector = try KnockDetector(sampleRate: capture.sampleRate, threshold: config.knockThreshold)
+                detector.onKnock = { [weak self] label, confidence in
+                    DispatchQueue.main.async { self?.handleKnock(label: label, confidence: confidence) }
+                }
+                Log.write("Knock detection on: " + detector.knownLabels.joined(separator: ", "))
+                knockDetector = detector
+            } catch {
+                Log.write("Knock detection unavailable: \(error.localizedDescription)")
+            }
+        }
+        capture.onSpeechBuffer = { [weak listener, weak knockDetector] buffer, frame in
+            listener?.append(buffer, startFrame: frame)
+            knockDetector?.append(buffer, startFrame: frame)
+        }
+        listener.start()
+
+        self.capture = capture
+        self.speech = listener
+        self.knocks = knockDetector
+        Log.write("Listening: \(device.name), \(channels) ch, \(Int(capture.sampleRate)) Hz")
+        setStatus("Listening on \(device.name)", ok: true)
+    }
+
+    private func stopListening() {
+        speech?.stop()
+        knocks?.stop()
+        capture?.stop()
+        knocks = nil
+        speech = nil
+        capture = nil
+    }
+
+    // MARK: - Detection
+
+    private func handle(_ hit: SpeechListener.Hit) {
+        let now = Date()
+        let key = hit.cooldownKey
+        if !calibrating, let last = lastAlertByWord[key], now.timeIntervalSince(last) < config.cooldownSeconds {
+            Log.write("Ignored \u{201C}\(hit.phrase)\u{201D}: repeat within \(config.cooldownSeconds) s")
+            return
+        }
+        lastAlertByWord[key] = now
+        lastAlert = now
+        if let l = hit.latency { Log.write(String(format: "Heard \"%@\" %.2f s after it was said (%@)", hit.phrase, l, speech?.engineName ?? "?")) }
+
+        guard let capture, let ring = capture.ring, let estimator else {
+            present(hit: hit, estimate: nil)
+            return
+        }
+        let sr = capture.sampleRate
+        let mics = micChannels
+        dspQueue.async {
+            let estimate = Self.locate(hit: hit, ring: ring, sampleRate: sr, mics: mics, estimator: estimator)
+            DispatchQueue.main.async { self.present(hit: hit, estimate: estimate) }
+        }
+    }
+
+    nonisolated private static func locate(hit: SpeechListener.Hit, ring: MultiChannelRingBuffer,
+                                           sampleRate sr: Double, mics: [Int],
+                                           estimator: DirectionEstimator) -> DirectionEstimate? {
+        var candidates: [DirectionEstimate] = []
+        if let s = hit.startFrame, let e = hit.endFrame, e > s {
+            let pad = Int64(0.1 * sr)
+            let length = min(Int(1.5 * sr), max(Int(0.4 * sr), Int(e - s + 2 * pad)))
+            if let audio = ring.read(from: s - pad, count: length, channels: mics),
+               let est = estimator.estimate(channels: audio) {
+                candidates.append(est)
+            }
+        }
+        let end = ring.totalFrames
+        let length = Int(0.8 * sr)
+        if let start = ring.loudestWindow(endingBefore: end, lookback: Int(2.5 * sr), length: length, channels: mics),
+           let audio = ring.read(from: start, count: length, channels: mics),
+           let est = estimator.estimate(channels: audio) {
+            candidates.append(est)
+        }
+        return candidates.max { $0.confidence < $1.confidence }
+    }
+
+    private func present(hit: SpeechListener.Hit, estimate: DirectionEstimate?) {
+        if calibrating {
+            finishCalibration(estimate)
+            return
+        }
+        var detail = "Heard \u{201C}\(hit.phrase)\u{201D} · look around"
+        let time = Self.timeFormatter.string(from: Date())
+        if let estimate, estimate.confidence >= config.minConfidence {
+            let az = config.userAzimuth(fromArray: estimate.azimuth)
+            let where_ = DirectionDescriber.describe(azimuth: az, frontBackAmbiguous: estimate.frontBackAmbiguous).title
+            detail = "Heard \u{201C}\(hit.phrase)\u{201D} · \(where_)"
+            Log.write(String(format: "Heard \"%@\": array %.0f°, you %.0f°, confidence %.2f", hit.phrase,
+                             estimate.azimuth, az, estimate.confidence))
+            lastHeard = "\u{201C}\(hit.phrase)\u{201D} at \(time) · \(where_)"
+        } else {
+            Log.write("Heard \"\(hit.phrase)\"")
+            lastHeard = "\u{201C}\(hit.phrase)\u{201D} at \(time)"
+        }
+        showAlert(subtitle: detail)
+        publishActivity()
+    }
+
+    private func handleKnock(label: String, confidence: Double) {
+        let now = Date()
+        guard now.timeIntervalSince(lastAlert) >= config.cooldownSeconds else { return }
+        lastAlert = now
+        let isBell = label.lowercased().contains("bell") || label.lowercased().contains("ding")
+        Log.write(String(format: "Heard %@ (confidence %.2f)", label, confidence))
+        lastHeard = (isBell ? "a doorbell" : "knocking") + " at \(Self.timeFormatter.string(from: now))"
+        showAlert(title: isBell ? "Someone\u{2019}s at the door" : "Someone\u{2019}s knocking",
+                  subtitle: isBell ? "Heard a doorbell · look around" : "Heard knocking · look around",
+                  symbol: isBell ? "bell.fill" : "door.left.hand.closed")
+        publishActivity()
+    }
+
+    private func showAlert(title: String = "Hey, someone\u{2019}s calling you", subtitle: String, symbol: String = "ear.fill") {
+        hub?.showAlert(IslandAlert(symbol: symbol, tint: .orange,
+                                   title: title, subtitle: subtitle,
+                                   seconds: config.overlaySeconds))
+        if config.playSound { NSSound(named: NSSound.Name(config.soundName))?.play() }
+    }
+
+    private static let timeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.timeStyle = .short
+        return f
+    }()
+
+    // MARK: - Calibration (only with a multi-mic array)
+
+    func startCalibration() {
+        calibrating = true
+        hub?.showAlert(IslandAlert(symbol: "scope", tint: .orange, title: "Calibrating direction",
+                                   subtitle: "Stand in front of your desk and say \u{201C}excuse me\u{201D}", seconds: 15))
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
+            guard let self, self.calibrating else { return }
+            self.calibrating = false
+            self.hub?.showAlert(IslandAlert(symbol: "exclamationmark.triangle.fill", tint: .yellow,
+                                            title: "Calibration timed out", subtitle: "Nothing was heard. Try again.", seconds: 3))
+        }
+    }
+
+    private func finishCalibration(_ estimate: DirectionEstimate?) {
+        calibrating = false
+        guard let estimate, estimate.confidence >= config.minConfidence, !estimate.frontBackAmbiguous else {
+            hub?.showAlert(IslandAlert(symbol: "exclamationmark.triangle.fill", tint: .yellow, title: "Couldn\u{2019}t calibrate",
+                                       subtitle: "The direction wasn\u{2019}t clear. Try again a bit louder.", seconds: 3))
+            return
+        }
+        config.frontOffsetDegrees = estimate.azimuth
+        ConfigStore.save(config)
+        hub?.showAlert(IslandAlert(symbol: "checkmark.circle.fill", tint: .green, title: "Calibrated",
+                                   subtitle: "That direction is now \u{201C}in front of you\u{201D}", seconds: 3))
+    }
+
+    // MARK: - Status shown in the island
+
+    private func setStatus(_ text: String, ok: Bool) {
+        statusText = text
+        statusOK = ok
+        if !ok { Log.write(text) }
+        publishActivity()
+    }
+
+    private func publishActivity() {
+        let activity: IslandActivity
+        if paused {
+            activity = IslandActivity(id: id, symbol: "ear.badge.waveform", tint: .gray, title: "Awareness paused",
+                                      detail: "Click to resume", isLive: false)
+        } else if !statusOK {
+            activity = IslandActivity(id: id, symbol: "ear.trianglebadge.exclamationmark", tint: .yellow,
+                                      title: "Awareness needs attention", detail: statusText, isLive: false)
+        } else {
+            activity = IslandActivity(id: id, symbol: symbol, tint: tint, title: "Listening",
+                                      detail: lastHeard.map { "Last: \($0)" } ?? "Nothing heard yet",
+                                      isLive: true)
+        }
+        hub?.setActivity(activity, for: id)
+    }
+
+    // MARK: - Settings actions (called from the settings view)
+
+    private func saveAndRestart() {
+        ConfigStore.save(config)
+        publishActivity()
+        if !paused { startListening() }
+    }
+
+    var isOn: Bool { !paused }
+    func setOn(_ on: Bool) { if on == paused { setPaused(!on) } }
+
+    func setPaused(_ value: Bool) {
+        paused = value
+        UserDefaults.standard.set(value, forKey: "awarenessPaused")
+        if paused {
+            stopListening()
+            setStatus("Paused", ok: true)
+        } else {
+            requestPermissionsThenStart()
+        }
+    }
+
+    func testAlert() {
+        showAlert(subtitle: "Heard \u{201C}\(config.triggerPhrases.first ?? "Sean")\u{201D} · look around (test)")
+    }
+
+    func setWords(_ text: String) {
+        let phrases = text.split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        guard !phrases.isEmpty, phrases != config.triggerPhrases else { return }
+        config.triggerPhrases = phrases
+        saveAndRestart()
+    }
+
+    func setGreetings(enabled: Bool) {
+        guard enabled != config.greetingsEnabled else { return }
+        config.greetingsEnabled = enabled
+        saveAndRestart()
+    }
+
+    func setGreetingWords(_ text: String) {
+        let phrases = text.split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        guard !phrases.isEmpty, phrases != config.greetingPhrases else { return }
+        config.greetingPhrases = phrases
+        saveAndRestart()
+    }
+
+    func setKnocks(enabled: Bool) {
+        guard enabled != config.knocksEnabled else { return }
+        config.knocksEnabled = enabled
+        saveAndRestart()
+    }
+
+    func setKnockThreshold(_ value: Double) {
+        guard value != config.knockThreshold else { return }
+        config.knockThreshold = value
+        saveAndRestart()
+    }
+
+    func setMic(_ name: String) {
+        guard name != config.inputDevice else { return }
+        config.inputDevice = name
+        saveAndRestart()
+    }
+
+    func setSound(_ name: String) {
+        config.playSound = !name.isEmpty
+        if !name.isEmpty {
+            config.soundName = name
+            NSSound(named: NSSound.Name(name))?.play()
+        }
+        ConfigStore.save(config)
+    }
+
+    func setAlertSeconds(_ s: Double) {
+        config.overlaySeconds = s
+        ConfigStore.save(config)
+    }
+
+    func setCooldown(_ s: Double) {
+        config.cooldownSeconds = s
+        ConfigStore.save(config)
+    }
+
+    func setLanguage(_ id: String) {
+        guard id != config.locale else { return }
+        config.locale = id
+        saveAndRestart()
+    }
+
+    func setMirror(_ on: Bool) {
+        config.mirror = on
+        ConfigStore.save(config)
+    }
+
+    func openConfigFile() {
+        ConfigStore.save(config)
+        NSWorkspace.shared.open(ConfigStore.fileURL)
+    }
+
+    func reloadConfigFile() {
+        config = ConfigStore.load()
+        saveAndRestart()
+    }
+
+    func openLog() {
+        NSWorkspace.shared.open(Log.url)
+    }
+}
+
+// MARK: - Settings, shown inside the island
+
+struct AwarenessSettingsView: View {
+    @ObservedObject var tool: AwarenessTool
+    @State private var words = ""
+    @State private var greetings = ""
+    @FocusState private var editingWords: Bool
+    @FocusState private var editingGreetings: Bool
+
+    private static let sounds = ["Glass", "Ping", "Pop", "Purr", "Tink", "Submarine", "Hero", "Funk"]
+    private static let languages = [("en-US", "US"), ("en-GB", "UK"), ("en-IN", "India"),
+                                    ("en-AU", "Australia"), ("en-CA", "Canada")]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            HStack(spacing: 10) {
+                Circle()
+                    .fill(tool.paused ? Color.gray : (tool.statusOK ? Color.green : Color.yellow))
+                    .frame(width: 8, height: 8)
+                Text(tool.paused ? "Paused" : tool.statusText)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .lineLimit(2)
+                Spacer()
+                PillButton(title: tool.paused ? "Resume" : "Pause",
+                           symbol: tool.paused ? "play.fill" : "pause.fill", prominent: tool.paused) {
+                    tool.setPaused(!tool.paused)
+                }
+                PillButton(title: "Test alert", symbol: "bell.fill") { tool.testAlert() }
+            }
+            if let last = tool.lastHeard {
+                Text("Last heard \(last)")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.white.opacity(0.5))
+            }
+
+            Divider().overlay(Color.white.opacity(0.08))
+
+            SettingRow(label: "Listen for") {
+                TextField("Sean, excuse me", text: $words)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12))
+                    .padding(.horizontal, 8)
+                    .frame(height: 24)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(.white.opacity(0.1)))
+                    .focused($editingWords)
+                    .onSubmit { tool.setWords(words) }
+                PillButton(title: "Save", prominent: words != tool.config.triggerPhrases.joined(separator: ", ")) {
+                    tool.setWords(words)
+                    editingWords = false
+                }
+            }
+            SettingRow(label: "Casual call-outs") {
+                Toggle("", isOn: Binding(get: { tool.config.greetingsEnabled }, set: { tool.setGreetings(enabled: $0) }))
+                    .toggleStyle(.switch).controlSize(.mini).labelsHidden()
+                TextField("hey, yo, bro", text: $greetings)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12))
+                    .padding(.horizontal, 8)
+                    .frame(height: 24)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(.white.opacity(0.1)))
+                    .focused($editingGreetings)
+                    .onSubmit { tool.setGreetingWords(greetings) }
+                    .disabled(!tool.config.greetingsEnabled)
+                PillButton(title: "Save", prominent: greetings != tool.config.greetingPhrases.joined(separator: ", ")) {
+                    tool.setGreetingWords(greetings)
+                    editingGreetings = false
+                }
+            }
+            Text("Call-outs only count when said on their own after a pause, like \u{201C}Yo!\u{201D}, not in the middle of a sentence.")
+                .font(.system(size: 10))
+                .foregroundStyle(.white.opacity(0.4))
+                .padding(.leading, 130)
+            SettingRow(label: "Knocks & doorbells") {
+                Toggle("", isOn: Binding(get: { tool.config.knocksEnabled }, set: { tool.setKnocks(enabled: $0) }))
+                    .toggleStyle(.switch).controlSize(.mini).labelsHidden()
+                if tool.config.knocksEnabled {
+                    ChipPicker(options: [(0.85, "Fewer false alarms"), (0.7, "Balanced"), (0.55, "Catch quiet knocks")],
+                               selection: tool.config.knockThreshold) { tool.setKnockThreshold($0) }
+                }
+            }
+            SettingRow(label: "Microphone") {
+                ChipPicker(options: [("", "Automatic")] + tool.inputs.filter { !$0.isVirtual }.map { ($0.name, $0.name) },
+                           selection: tool.config.inputDevice) { tool.setMic($0) }
+            }
+            SettingRow(label: "Alert sound") {
+                ChipPicker(options: [("", "None")] + Self.sounds.map { ($0, $0) },
+                           selection: tool.config.playSound ? tool.config.soundName : "") { tool.setSound($0) }
+            }
+            SettingRow(label: "Show alert for") {
+                ChipPicker(options: [3.0, 5.0, 8.0, 12.0].map { ($0, "\(Int($0)) s") },
+                           selection: tool.config.overlaySeconds) { tool.setAlertSeconds($0) }
+            }
+            SettingRow(label: "Ignore repeats for") {
+                ChipPicker(options: [1.5, 2.0, 3.0, 5.0, 10.0].map { ($0, $0 == 1.5 ? "1.5 s" : "\(Int($0)) s") },
+                           selection: tool.config.cooldownSeconds) { tool.setCooldown($0) }
+            }
+            SettingRow(label: "Speech language") {
+                ChipPicker(options: Self.languages, selection: tool.config.locale) { tool.setLanguage($0) }
+            }
+            if tool.hasDirection {
+                SettingRow(label: "Direction") {
+                    if tool.canCalibrate { PillButton(title: "Calibrate front", symbol: "scope") { tool.startCalibration() } }
+                    PillButton(title: tool.config.mirror ? "Left/right swapped" : "Swap left and right") {
+                        tool.setMirror(!tool.config.mirror)
+                    }
+                }
+            }
+            SettingRow(label: "Advanced") {
+                PillButton(title: "Settings file") { tool.openConfigFile() }
+                PillButton(title: "Reload file") { tool.reloadConfigFile() }
+                PillButton(title: "Log") { tool.openLog() }
+            }
+            Text("Your Mac\u{2019}s built-in mic gives one channel, so alerts can\u{2019}t tell which direction the voice came from. Everything stays on this Mac.")
+                .font(.system(size: 10))
+                .foregroundStyle(.white.opacity(0.4))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .onAppear {
+            words = tool.config.triggerPhrases.joined(separator: ", ")
+            greetings = tool.config.greetingPhrases.joined(separator: ", ")
+        }
+    }
+}

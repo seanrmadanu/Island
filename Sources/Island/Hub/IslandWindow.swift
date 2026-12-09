@@ -1,0 +1,248 @@
+import AppKit
+import Combine
+import SwiftUI
+
+/// Notch size and the island's size in each state.
+struct IslandMetrics: Equatable {
+    let hasNotch: Bool
+    /// The camera notch (or, without one, a small sliver at the top center).
+    let notch: CGSize
+
+    static let width: CGFloat = 660
+    static let toolHeight: CGFloat = 360
+    /// The window is big enough for the largest state plus room for the shadow.
+    static let margin: CGFloat = 30
+
+    init(screen: NSScreen) {
+        var size = CGSize.zero
+        if screen.safeAreaInsets.top > 0,
+           let left = screen.auxiliaryTopLeftArea,
+           let right = screen.auxiliaryTopRightArea {
+            size = CGSize(width: screen.frame.width - left.width - right.width, height: screen.safeAreaInsets.top)
+        }
+        hasNotch = size.width > 0 && size.height > 0
+        notch = hasNotch ? size : CGSize(width: 190, height: 26)
+    }
+
+    /// Height of the black band beside the camera. Content starts below it.
+    var band: CGFloat { notch.height }
+
+    /// `media` is how many music/video sources are listed: the first two are big cards, the rest small rows.
+    /// Width of each side piece of the closed island while music plays.
+    var ear: CGFloat { notch.height + 12 }
+
+    func size(for display: IslandHub.Display, media: Int, gifRow: Bool = false, tools: Int = 0) -> CGSize {
+        switch display {
+        case .collapsed:
+            return hasNotch ? notch : CGSize(width: notch.width, height: 0)
+        case .compact:
+            return CGSize(width: notch.width + 2 * ear, height: notch.height)
+        case .alert:
+            return CGSize(width: max(notch.width + 150, 400), height: band + 62)
+        case .page(.home):
+            // One card in front of a stack (cards behind peek out a little), then the GIF row. The media
+            // column swipes through sources and the Active column scrolls, so neither makes the island grow.
+            let card: CGFloat = media > 0 ? 74 + 2 * 5 : 48   // front card plus its row of dots (cards behind peek out to the side)
+            let gifs: CGFloat = gifRow && media > 0 ? SongGifRow.height + 8 : 0
+            return CGSize(width: Self.width, height: band + max(140, 18 + card + gifs))
+        case .page(.apps):
+            return CGSize(width: Self.width, height: band + 168)
+        case .page(.tool):
+            return CGSize(width: Self.width, height: band + Self.toolHeight)
+        }
+    }
+
+    var windowSize: CGSize {
+        CGSize(width: Self.width + 2 * Self.margin, height: band + Self.toolHeight + Self.margin)
+    }
+}
+
+/// Owns the island window: places it over the notch, expands it when the pointer hovers the
+/// notch, and lets clicks through everywhere except the island itself.
+@MainActor
+final class IslandWindowController {
+    private let hub: IslandHub
+    private var panel: IslandPanel?
+    private var metrics: IslandMetrics?
+    private var screen: NSScreen?
+    private var timer: Timer?
+    private var enteredAt: Date?
+    private var leftAt: Date?
+    /// Whether this hover already showed "Island is in use" (shown again only after the pointer leaves).
+    private var shownHeldThisHover = false
+    private var bag = Set<AnyCancellable>()
+
+    init(hub: IslandHub) {
+        self.hub = hub
+    }
+
+    func start() {
+        build()
+        NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
+            .sink { [weak self] _ in self?.build() }
+            .store(in: &bag)
+        // 20 checks a second. Reading the pointer position costs next to nothing.
+        let t = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
+        }
+        t.tolerance = 0.01
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    /// The built-in screen with the notch; otherwise the main screen.
+    private static func islandScreen() -> NSScreen? {
+        NSScreen.screens.first { $0.safeAreaInsets.top > 0 } ?? NSScreen.main ?? NSScreen.screens.first
+    }
+
+    private func build() {
+        guard let screen = Self.islandScreen() else { return }
+        let metrics = IslandMetrics(screen: screen)
+        if metrics == self.metrics, screen.frame == self.screen?.frame, panel != nil { return }
+        self.metrics = metrics
+        self.screen = screen
+        panel?.orderOut(nil)
+
+        let size = metrics.windowSize
+        let frame = NSRect(x: screen.frame.midX - size.width / 2, y: screen.frame.maxY - size.height,
+                           width: size.width, height: size.height)
+        let panel = IslandPanel(frame: frame)
+        let root = IslandRootView(hub: hub, volumes: hub.volumes, nowPlaying: hub.nowPlaying, metrics: metrics)
+        let host = ClickThroughHostingView(rootView: root)
+        host.frame = NSRect(origin: .zero, size: size)
+        panel.contentView = host
+        panel.setFrame(frame, display: false)
+        panel.orderFrontRegardless()
+        self.panel = panel
+    }
+
+    /// The island's current target rectangle, in screen coordinates.
+    private func islandRect() -> NSRect {
+        guard let screen, let metrics else { return .zero }
+        let s = metrics.size(for: hub.display, media: hub.mediaItems.count, gifRow: hub.gifs.showsRow, tools: hub.tools.count)
+        return NSRect(x: screen.frame.midX - s.width / 2, y: screen.frame.maxY - s.height,
+                      width: s.width, height: s.height)
+    }
+
+    private func hotZone() -> NSRect {
+        guard let screen, let metrics else { return .zero }
+        // Generous, so the island opens before the pointer drifts onto the menu bar beside it:
+        // the notch plus 70 pt each side, and 16 pt below it.
+        let w = metrics.notch.width + 140
+        let h = (metrics.hasNotch ? metrics.notch.height : 6) + 16
+        // A little past the top edge too, since the pointer stops at the very top row.
+        return NSRect(x: screen.frame.midX - w / 2, y: screen.frame.maxY - h, width: w, height: h + 2)
+    }
+
+    /// For checking the layout: `ISLAND_PIN_OPEN=home` (or `apps`) keeps the island open on that page; `held` shows
+    /// the "Island is in use" pop-up. It lets go by itself after 10 s.
+    /// The pin lasts only 10 s after launch, so a test can never leave the island stuck open.
+    private static let pinnedPage = ProcessInfo.processInfo.environment["ISLAND_PIN_OPEN"]
+    private static let pinUntil = Date().addingTimeInterval(10)
+
+    private func tick() {
+        guard let panel else { return }
+        if let pin = Self.pinnedPage, Date() < Self.pinUntil {
+            if pin == "held" { hub.showHeld(by: "syncType"); return }
+            if !hub.expanded { hub.expand() }
+            if pin == "apps", hub.page != .apps { hub.open(.apps) }
+            return
+        }
+        let p = NSEvent.mouseLocation
+        let now = Date()
+        let island = islandRect()
+
+        if hub.expanded {
+            enteredAt = nil
+            // A bit of slack so brushing the edge doesn't close it. Typing into a field keeps it open.
+            let inside = island.insetBy(dx: -14, dy: -14).contains(p)
+            // Also stays open while a knob is being dragged, even if the pointer wanders off.
+            if inside || panel.isKeyWindow || NSEvent.pressedMouseButtons != 0 {
+                leftAt = nil
+            } else {
+                if leftAt == nil { leftAt = now }
+                let delay: TimeInterval = hub.page == .home ? 0.35 : 0.7
+                if now.timeIntervalSince(leftAt!) > delay {
+                    leftAt = nil
+                    hub.collapse()
+                }
+            }
+        } else {
+            leftAt = nil
+            // While an alert hangs below the notch, only the notch itself opens the island: the alert is much
+            // bigger, and a pointer resting near the top of the screen would otherwise open it at once and hide the alert.
+            let opensOnIsland = hub.display != .collapsed && hub.display != .alert
+            if hotZone().contains(p) || (opensOnIsland && island.insetBy(dx: -8, dy: -8).contains(p)) {
+                if enteredAt == nil { enteredAt = now }
+                if now.timeIntervalSince(enteredAt!) > 0.08 {
+                    enteredAt = nil
+                    // Another app holds the island (syncType's typing box under the notch): say so once per
+                    // hover instead of opening over it.
+                    if let owner = hub.heldBy {
+                        if !shownHeldThisHover { shownHeldThisHover = true; hub.showHeld(by: owner) }
+                    } else {
+                        hub.expand()
+                    }
+                }
+            } else {
+                enteredAt = nil
+                shownHeldThisHover = false
+            }
+        }
+
+        // Clicks go to the island only while the pointer is over it. Everywhere else in the
+        // (transparent) window, they fall through to whatever is underneath.
+        let wantsMouse = hub.expanded && islandRect().contains(p)
+        if panel.ignoresMouseEvents == wantsMouse { panel.ignoresMouseEvents = !wantsMouse }
+    }
+}
+
+final class IslandPanel: NSPanel {
+    init(frame: NSRect) {
+        super.init(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
+                   backing: .buffered, defer: false)
+        level = .screenSaver // above the menu bar
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = false
+        ignoresMouseEvents = true
+        isReleasedWhenClosed = false
+        becomesKeyOnlyIfNeeded = true // only text fields take the keyboard
+        hidesOnDeactivate = false
+        appearance = NSAppearance(named: .darkAqua)
+    }
+
+    // Borderless windows may sit over the menu bar; don't let AppKit push us down.
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+    override var canBecomeKey: Bool { true }
+
+    /// ⌘X/C/V/A/Z in text fields. Island never becomes the active app (the panel doesn't activate it), so these are
+    /// sent straight to the focused field here rather than relying on the menu bar.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if mods == .command || mods == [.command, .shift], let key = event.charactersIgnoringModifiers?.lowercased() {
+            let action: Selector?
+            switch (key, mods.contains(.shift)) {
+            case ("x", false): action = #selector(NSText.cut(_:))
+            case ("c", false): action = #selector(NSText.copy(_:))
+            case ("v", false): action = #selector(NSText.paste(_:))
+            case ("a", false): action = #selector(NSText.selectAll(_:))
+            case ("z", false): action = Selector(("undo:"))
+            case ("z", true): action = Selector(("redo:"))
+            default: action = nil
+            }
+            if let action, NSApp.sendAction(action, to: nil, from: self) { return true }
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+    override var canBecomeMain: Bool { false }
+
+    override func cancelOperation(_ sender: Any?) {
+        resignKey()
+    }
+}
+
+final class ClickThroughHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
