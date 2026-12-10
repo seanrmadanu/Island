@@ -270,3 +270,35 @@ private struct TimerSettings: View {
         }
     }
 }
+
+// MARK: - Settings Island can change by name
+
+extension TimerTool {
+    var aliases: [String] { ["pomodoro", "timers"] }
+
+    var settings: [ToolSetting] {
+        func minutes(_ id: String, _ label: String, _ keywords: [String], _ choices: [Double],
+                     _ key: WritableKeyPath<FocusTimer.Plan, TimeInterval>) -> ToolSetting {
+            .choice(id: id, path: [label], keywords: keywords, options: choices.map { ($0, "\(Int($0)) min") },
+                    get: { [unowned self] in plan[keyPath: key] / 60 },
+                    set: { [unowned self] m in setPlan { $0[keyPath: key] = m * 60 } })
+        }
+        return [
+            minutes("timer.focus", "Focus for", ["focus length", "focus time"], [15, 25, 30, 45, 50, 60], \.focus),
+            minutes("timer.shortBreak", "Short break", [], [3, 5, 10, 15], \.shortBreak),
+            minutes("timer.longBreak", "Long break", [], [10, 15, 20, 30], \.longBreak),
+            .choice(id: "timer.rounds", path: ["Long break after"], keywords: ["rounds"],
+                    options: [2, 3, 4, 5, 6].map { ($0, "\($0) rounds") },
+                    get: { [unowned self] in plan.rounds }, set: { [unowned self] n in setPlan { $0.rounds = n } }),
+            ToolSetting(id: "timer.autoContinue", path: ["Start next by itself"], keywords: ["auto continue", "autostart"],
+                        kind: .toggle(get: { [unowned self] in plan.autoContinue },
+                                      set: { [unowned self] v in setPlan { $0.autoContinue = v } })),
+            .choice(id: "timer.breakReminders", path: ["Break reminders"], keywords: ["remind me to take breaks"],
+                    options: [0.0, 20, 30, 45, 60, 90].map { ($0, $0 == 0 ? "Off" : "\(Int($0)) min") },
+                    get: { [unowned self] in breakEvery }, set: { [unowned self] in setBreakEvery($0) }),
+            .choice(id: "timer.sound", path: ["Sound"], keywords: ["timer sound", "chime"], ordered: false,
+                    options: [("", "None", ["silent", "no sound"])] + TimerTool.sounds.map { ($0, $0, []) },
+                    get: { [unowned self] in sound }, set: { [unowned self] in setSound($0) }),
+        ]
+    }
+}

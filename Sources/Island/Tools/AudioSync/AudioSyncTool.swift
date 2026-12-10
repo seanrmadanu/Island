@@ -195,3 +195,15 @@ struct AudioSyncSettingsView: View {
         }
     }
 }
+
+// MARK: - Settings Island can change by name
+
+extension AudioSyncTool {
+    var aliases: [String] { ["stream to iphone"] }
+
+    var settings: [ToolSetting] {
+        [.choice(id: "audioSync.gain", path: ["Volume sent"], keywords: ["stream volume", "loudness"],
+                 options: [(0.25, "25%", []), (0.5, "50%", ["half"]), (0.75, "75%", []), (1.0, "100%", ["full"])],
+                 get: { [unowned self] in gain }, set: { [unowned self] in gain = $0 })]
+    }
+}

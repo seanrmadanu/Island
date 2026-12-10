@@ -6,6 +6,19 @@ Dates are in Pacific Time (America/Los_Angeles). The format loosely follows [Kee
 
 ---
 
+## 2026-12-09
+
+### Added
+- **Search and browse under the notch, like Spotlight.** The grid button (and Back on a tool page) now drops two panels below the notch instead of opening Apps inside the island: a "Search or Ask" field with a mic (macOS Dictation), and a list of Tools ⌘1, Active ⌘2, Settings ⌘3 and Island ⌘4. Arrow keys and Return pick, Esc steps back, and a click anywhere else closes them. Open at login, Make a tool and Quit Island are under Island.
+- **Ask in plain words.** Type "turn Awareness off", "open Timer", "turn off knock alerts", "alert sound ping" or "make the prompter text bigger" and press Return: Island makes the change without opening settings, then drops a confirmation with where that setting lives (Island › Awareness › Knocks & doorbells). If a command fits several settings ("turn off sound") it lists them and changes nothing. Tools list what can be changed this way in `settings` (Awareness, Behind Me, Timer, Prompter, AI Limits, Song GIFs, Audio Sync so far). It matches words for now; `IslandHub.askFallback` is where an LLM can take over what it can't place. 30 new tests (`CommandParserTests`).
+
+### Changed
+- **The island opens from further away.** It opens when the pointer comes within 72 pt of the notch, below as well as beside it (before: 70 pt to the sides but only 16 pt below). One constant, `IslandMetrics.hoverRadius`.
+- **The in-island Apps page is gone**, replaced by the panels above.
+
+### Fixed
+- **Running the tests asked for the Keychain password again and again.** The test runner isn't signed like Island.app, so each test that made an `IslandHub` asked to read the GIPHY key. Under tests, keys now stay in memory and the Keychain isn't touched.
+
 ## 2026-12-08
 
 ### Added

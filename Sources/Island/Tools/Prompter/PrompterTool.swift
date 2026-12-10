@@ -311,3 +311,16 @@ private struct PrompterSettings: View {
         }
     }
 }
+
+// MARK: - Settings Island can change by name
+
+extension PrompterTool {
+    var aliases: [String] { ["teleprompter"] }
+
+    var settings: [ToolSetting] {
+        [.choice(id: "prompter.textSize", path: ["Text size"], keywords: ["font size", "font"],
+                 options: [(18.0, "Small", []), (22.0, "Medium", ["normal", "default"]), (28.0, "Large", []),
+                           (34.0, "Huge", ["biggest", "largest"])],
+                 get: { [unowned self] in fontSize }, set: { [unowned self] in setFontSize($0) })]
+    }
+}

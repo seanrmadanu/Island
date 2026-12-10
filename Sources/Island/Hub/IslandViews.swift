@@ -64,7 +64,8 @@ struct IslandRootView: View {
     var body: some View {
         let display = hub.display
         let mediaCount = MediaItem.list(sources: volumes.sources, tracks: nowPlaying.tracks).count
-        let size = metrics.size(for: display, media: mediaCount, gifRow: hub.gifs.showsRow, tools: hub.tools.count)
+        let size = metrics.size(for: display, media: mediaCount, gifRow: hub.gifs.showsRow, tools: hub.tools.count,
+                                wideAlert: hub.alert?.breadcrumb.isEmpty == false)
         VStack(spacing: 0) {
             ZStack(alignment: .top) {
                 IslandShape()
@@ -107,7 +108,6 @@ struct IslandRootView: View {
                 Group {
                     switch page {
                     case .home: HomePage(hub: hub, nowPlaying: hub.nowPlaying, volumes: volumes)
-                    case .apps: AppsPage(hub: hub)
                     case .tool(let id): ToolPage(hub: hub, toolID: id)
                     }
                 }
@@ -278,9 +278,8 @@ private struct TopBar: View {
         HStack(spacing: 0) {
             HStack(spacing: 6) {
                 if page != .home {
-                    BarButton(symbol: "chevron.left", help: "Back") {
-                        if case .tool = page { hub.open(.apps) } else { hub.open(.home) }
-                    }
+                    // Back to the list of tools, which is now the browse panels under the notch.
+                    BarButton(symbol: "chevron.left", help: "Back to tools") { hub.openBrowse() }
                 }
                 Text(title)
                     .font(.system(size: 12, weight: .semibold))
@@ -293,7 +292,7 @@ private struct TopBar: View {
                 if page != .home {
                     BarButton(symbol: "house.fill", help: "Home") { hub.open(.home) }
                 }
-                BarButton(symbol: "square.grid.2x2.fill", help: "Apps", active: page == .apps) { hub.open(.apps) }
+                BarButton(symbol: "square.grid.2x2.fill", help: "Search and browse tools") { hub.openBrowse() }
             }
             .padding(.trailing, 18)
         }
@@ -303,7 +302,6 @@ private struct TopBar: View {
     private var title: String {
         switch page {
         case .home: return ""
-        case .apps: return "Apps"
         case .tool(let id): return hub.tool(id)?.name ?? ""
         }
     }
@@ -346,9 +344,13 @@ private struct AlertContent: View {
                 Text(alert.title)
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(.white)
-                Text(alert.subtitle)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.62))
+                if alert.breadcrumb.isEmpty {
+                    Text(alert.subtitle)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.62))
+                } else {
+                    BreadcrumbText(parts: alert.breadcrumb)
+                }
             }
         }
         .lineLimit(1)
@@ -1441,113 +1443,24 @@ struct ColumnHeader: View {
     }
 }
 
-// MARK: - Apps
+// MARK: - Breadcrumb
 
-private struct AppsPage: View {
-    @ObservedObject var hub: IslandHub
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            // Every tool, then the ones still being built (badged, not switchable). Scrolls when there are many.
-            ScrollView(.vertical, showsIndicators: false) {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 96, maximum: 96), spacing: 12)], alignment: .center,
-                          spacing: 10) {
-                    ForEach(hub.tools, id: \.id) { tool in
-                        Button { hub.open(.tool(tool.id)) } label: { ToolTile(tool: tool) }
-                            .buttonStyle(.plain)
-                    }
-                    ForEach(hub.plannedTools) { t in
-                        PlannedTile(tool: t)
-                    }
-                    if let kit = hub.toolKit {
-                        Button { hub.open(.tool(kit.id)) } label: { ToolTile(tool: kit) }
-                            .buttonStyle(.plain)
-                    }
-                }
-                .padding(.top, 8)
-            }
-            HStack(spacing: 14) {
-                Toggle("Open Island at login", isOn: Binding(get: { hub.launchAtLogin },
-                                                            set: { hub.setLaunchAtLogin($0) }))
-                    .toggleStyle(.switch)
-                    .controlSize(.mini)
-                    .font(.system(size: 11))
-                Spacer()
-                Button("Quit Island") { NSApp.terminate(nil) }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.55))
-            }
-            if let err = hub.loginError {
-                Text(err).font(.system(size: 10)).foregroundStyle(.orange)
-            }
-        }
-    }
-}
-
-private struct ToolTile: View {
-    let tool: IslandTool
+/// "Island › Awareness › Alert sound": where a setting lives, the last part brightest.
+struct BreadcrumbText: View {
+    let parts: [String]
+    var size: CGFloat = 12
 
     var body: some View {
-        VStack(spacing: 6) {
-            ZStack {
-                // Every tool looks the same: a white glyph on black (no per-tool colours).
-                RoundedRectangle(cornerRadius: 14).fill(.black)
-                RoundedRectangle(cornerRadius: 14).strokeBorder(.white.opacity(0.18), lineWidth: 1)
-                Image(systemName: tool.symbol)
-                    .font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(.white)
-            }
-            .frame(width: 52, height: 52)
-            Text(tool.name)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.white)
-            Text(tool.statusLine)
-                .font(.system(size: 10))
-                .foregroundStyle(.white.opacity(0.5))
+        parts.enumerated().reduce(Text("")) { text, item in
+            let (i, part) = item
+            let last = i == parts.count - 1
+            return text
+                + Text(i == 0 ? "" : Breadcrumb.separator).foregroundColor(.white.opacity(0.35))
+                + Text(part).foregroundColor(.white.opacity(last ? 0.85 : 0.55))
         }
+        .font(.system(size: size, weight: .medium))
         .lineLimit(1)
-        .frame(width: 96)
-        .padding(.vertical, 8)
-        .background(RoundedRectangle(cornerRadius: 14).fill(.white.opacity(0.06)))
-        .contentShape(Rectangle())
-    }
-}
-
-/// A tool that isn't ready: dimmed icon, a stage badge, "Not ready yet". Hover for its notes.
-private struct PlannedTile: View {
-    let tool: PlannedTool
-
-    var body: some View {
-        VStack(spacing: 6) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 14).fill(.black)
-                RoundedRectangle(cornerRadius: 14).strokeBorder(.white.opacity(0.1), lineWidth: 1)
-                Image(systemName: tool.symbol)
-                    .font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.45))
-            }
-            .frame(width: 52, height: 52)
-            .overlay(alignment: .topTrailing) {
-                Text(tool.stage == .planned ? "PLANNED" : "IN DEV")
-                    .font(.system(size: 7, weight: .heavy))
-                    .padding(.horizontal, 4).padding(.vertical, 2)
-                    .background(Capsule().fill(tool.stage == .planned ? Color(white: 0.3) : .white))
-                    .foregroundStyle(tool.stage == .planned ? Color.white : Color.black)
-                    .offset(x: 10, y: -5)
-            }
-            Text(tool.name)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.7))
-            Text("Not ready yet")
-                .font(.system(size: 10))
-                .foregroundStyle(.white.opacity(0.4))
-        }
-        .lineLimit(1)
-        .frame(width: 96)
-        .padding(.vertical, 8)
-        .background(RoundedRectangle(cornerRadius: 14).fill(.white.opacity(0.03)))
-        .help("\(tool.stage.rawValue): \(tool.blurb)\n\(tool.path)")
+        .truncationMode(.head)
     }
 }
 

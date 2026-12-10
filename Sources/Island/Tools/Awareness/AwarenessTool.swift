@@ -467,8 +467,8 @@ struct AwarenessSettingsView: View {
     @FocusState private var editingWords: Bool
     @FocusState private var editingGreetings: Bool
 
-    private static let sounds = ["Glass", "Ping", "Pop", "Purr", "Tink", "Submarine", "Hero", "Funk"]
-    private static let languages = [("en-US", "US"), ("en-GB", "UK"), ("en-IN", "India"),
+    static let sounds = ["Glass", "Ping", "Pop", "Purr", "Tink", "Submarine", "Hero", "Funk"]
+    static let languages = [("en-US", "US"), ("en-GB", "UK"), ("en-IN", "India"),
                                     ("en-AU", "Australia"), ("en-CA", "Canada")]
 
     var body: some View {
@@ -581,4 +581,50 @@ struct AwarenessSettingsView: View {
             greetings = tool.config.greetingPhrases.joined(separator: ", ")
         }
     }
+}
+
+// MARK: - Settings Island can change by name
+
+extension AwarenessTool {
+    var aliases: [String] { ["name alerts", "listening"] }
+
+    var settings: [ToolSetting] {
+        [
+            ToolSetting(id: "awareness.callOuts", path: ["Casual call-outs"], keywords: ["callouts", "greetings", "hey yo bro"],
+                        kind: .toggle(get: { [unowned self] in config.greetingsEnabled },
+                                      set: { [unowned self] in setGreetings(enabled: $0) })),
+            ToolSetting(id: "awareness.knocks", path: ["Knocks & doorbells"],
+                        keywords: ["knock alerts", "doorbell alerts", "door"],
+                        kind: .toggle(get: { [unowned self] in config.knocksEnabled },
+                                      set: { [unowned self] in setKnocks(enabled: $0) })),
+            // Least to most sensitive, so "more sensitive" steps up.
+            .choice(id: "awareness.knockSensitivity", path: ["Knocks & doorbells", "Sensitivity"],
+                    keywords: ["knock sensitivity", "sensitive"],
+                    options: [(0.85, "Fewer false alarms", ["strict", "less sensitive", "least sensitive"]),
+                              (0.7, "Balanced", ["normal", "medium", "default"]),
+                              (0.55, "Catch quiet knocks", ["quiet", "quieter", "more sensitive", "most sensitive"])],
+                    get: { [unowned self] in config.knockThreshold }, set: { [unowned self] in setKnockThreshold($0) }),
+            .choice(id: "awareness.alertSound", path: ["Alert sound"], keywords: ["chime"], ordered: false,
+                    options: [("", "None", ["silent", "no sound"])] + AwarenessSettingsView.sounds.map { ($0, $0, []) },
+                    get: { [unowned self] in config.playSound ? config.soundName : "" },
+                    set: { [unowned self] in setSound($0) }),
+            .choice(id: "awareness.alertSeconds", path: ["Show alert for"], keywords: ["alert length", "alert duration"],
+                    options: [3.0, 5.0, 8.0, 12.0].map { ($0, "\(Int($0)) s") },
+                    get: { [unowned self] in config.overlaySeconds }, set: { [unowned self] in setAlertSeconds($0) }),
+            .choice(id: "awareness.cooldown", path: ["Ignore repeats for"], keywords: ["cooldown", "repeat alerts"],
+                    options: [1.5, 2.0, 3.0, 5.0, 10.0].map { ($0, $0 == 1.5 ? "1.5 s" : "\(Int($0)) s") },
+                    get: { [unowned self] in config.cooldownSeconds }, set: { [unowned self] in setCooldown($0) }),
+            .choice(id: "awareness.language", path: ["Speech language"], keywords: ["language", "accent", "english"],
+                    ordered: false,
+                    options: AwarenessSettingsView.languages.map { id, label in
+                        (id, label, Self.languageAliases[id] ?? [])
+                    },
+                    get: { [unowned self] in config.locale }, set: { [unowned self] in setLanguage($0) }),
+        ]
+    }
+
+    private static let languageAliases: [String: [String]] = [
+        "en-US": ["american", "united states", "usa"], "en-GB": ["british", "united kingdom", "england"],
+        "en-IN": ["indian"], "en-AU": ["australian", "aussie"], "en-CA": ["canadian"],
+    ]
 }

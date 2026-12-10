@@ -100,3 +100,7 @@ final class SyncTypeTool: IslandTool {
         })
     }
 }
+
+extension SyncTypeTool {
+    var aliases: [String] { ["sync type"] }
+}

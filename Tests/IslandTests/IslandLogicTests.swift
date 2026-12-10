@@ -26,7 +26,7 @@ final class IslandMetricsTests: XCTestCase {
 
     func testOpenStatesFitTheWindow() {
         let window = notched.windowSize
-        for display: IslandHub.Display in [.alert, .page(.home), .page(.apps), .page(.tool("x"))] {
+        for display: IslandHub.Display in [.alert, .page(.home), .page(.tool("x"))] {
             for media in [0, 1, 5] {
                 let s = notched.size(for: display, media: media, gifRow: true, tools: 12)
                 XCTAssertLessThanOrEqual(s.width, window.width, "\(display) is wider than the window")

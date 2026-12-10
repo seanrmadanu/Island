@@ -22,6 +22,11 @@ protocol IslandTool: AnyObject {
     func stop()
     /// The tool's settings, shown inside the island.
     func makeSettingsView() -> AnyView
+    /// Settings Island can change by name from the search field ("turn off knock alerts"). Optional: the default
+    /// (in ToolSetting.swift) is none.
+    var settings: [ToolSetting] { get }
+    /// Other names for the tool when typed in the search field. Optional: the default is none.
+    var aliases: [String] { get }
 }
 
 /// A tool that isn't ready to run yet: shown in the Apps grid only (never in Active), with its stage and notes.
@@ -54,6 +59,9 @@ struct IslandAlert: Equatable {
     var title: String
     var subtitle: String
     var seconds: Double
+    /// Where the thing this alert is about lives ("Island › Awareness › Alert sound"). When set, it's shown in place
+    /// of the subtitle, as a path.
+    var breadcrumb: [String] = []
     var token = UUID()
 }
 
@@ -82,7 +90,7 @@ struct IslandEvent: Identifiable, Equatable {
 final class IslandHub: ObservableObject {
     enum Page: Equatable {
         case home
-        case apps
+        /// A tool's settings. (Browsing every tool happens in the panels under the notch, `openBrowse()`.)
         case tool(String)
     }
 
@@ -107,6 +115,16 @@ final class IslandHub: ObservableObject {
     /// Who is working on Island right now (Claude rebuilding or testing it), from `AgentWork`. Checked every second.
     @Published private(set) var workingAgent: String?
     @Published private(set) var countdown: IslandCountdown?
+    /// The search and browse panels under the notch are open (see BrowsePanel.swift). The island stays closed meanwhile.
+    @Published var browsing = false
+    /// Text to start the browse panels with (the layout check, `ISLAND_PIN_OPEN=browse:<text>`).
+    var browseQuery = ""
+    /// Opened on a tool's page from the browse panels: stays open until the pointer has been over it once (or a click
+    /// elsewhere, or Esc), since the pointer may be nowhere near the notch.
+    @Published var keepOpenUntilVisited = false
+    /// Asked on Return when the word matcher can't place what was typed. Nil for now: the place to plug in an LLM
+    /// (see `CommandInterpreter`).
+    var askFallback: CommandInterpreter?
 
     func setCountdown(_ c: IslandCountdown?) { if c != countdown { countdown = c } }
     private var agentTimer: Timer?
@@ -241,6 +259,7 @@ final class IslandHub: ObservableObject {
 
     func collapse() {
         gifs.preview = nil
+        keepOpenUntilVisited = false
         guard expanded else { return }
         expanded = false
         nowPlaying.setActive(false)

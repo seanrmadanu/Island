@@ -1408,3 +1408,15 @@ extension SongGifs {
         return out
     }
 }
+
+// MARK: - Settings Island can change by name
+
+extension SongGifs {
+    var aliases: [String] { ["gifs", "gif"] }
+
+    var settings: [ToolSetting] {
+        [.choice(id: "songGifs.rotation", path: ["New GIFs every"], keywords: ["rotation", "rotate"],
+                 options: SongGifs.rotationChoices.map { ($0, "\(Int($0)) s") },
+                 get: { [unowned self] in rotationSeconds }, set: { [unowned self] in setRotationSeconds($0) })]
+    }
+}

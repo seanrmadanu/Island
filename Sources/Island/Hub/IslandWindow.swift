@@ -13,6 +13,20 @@ struct IslandMetrics: Equatable {
     /// The window is big enough for the largest state plus room for the shadow.
     static let margin: CGFloat = 30
 
+    /// How close the pointer has to come to the notch for the island to open, in points: the same reach to the
+    /// sides and below, so the pointer doesn't have to land exactly on the notch. The one number to tune: larger
+    /// opens from further away, but also when reaching for things just under the menu bar (browser tabs).
+    static let hoverRadius: CGFloat = 72
+
+    /// Whether `p` is within `radius` of the notch rectangle `notch` (both in screen points). The area is the notch
+    /// grown by `radius` with rounded corners. Above the notch counts as on it, since the pointer stops at the top edge.
+    static func isNear(_ p: CGPoint, notch: CGRect, radius: CGFloat = hoverRadius) -> Bool {
+        guard p.y <= notch.maxY + 2 else { return false }
+        let dx = max(notch.minX - p.x, 0, p.x - notch.maxX)
+        let dy = max(notch.minY - p.y, 0)
+        return dx * dx + dy * dy <= radius * radius
+    }
+
     init(screen: NSScreen) {
         var size = CGSize.zero
         if screen.safeAreaInsets.top > 0,
@@ -36,22 +50,22 @@ struct IslandMetrics: Equatable {
     /// Width of each side piece of the closed island while music plays.
     var ear: CGFloat { notch.height + 12 }
 
-    func size(for display: IslandHub.Display, media: Int, gifRow: Bool = false, tools: Int = 0) -> CGSize {
+    /// `wideAlert`: the alert shows a breadcrumb (a confirmation from a typed command), which needs more room.
+    func size(for display: IslandHub.Display, media: Int, gifRow: Bool = false, tools: Int = 0,
+              wideAlert: Bool = false) -> CGSize {
         switch display {
         case .collapsed:
             return hasNotch ? notch : CGSize(width: notch.width, height: 0)
         case .compact:
             return CGSize(width: notch.width + 2 * ear, height: notch.height)
         case .alert:
-            return CGSize(width: max(notch.width + 150, 400), height: band + 62)
+            return CGSize(width: max(notch.width + 150, wideAlert ? 480 : 400), height: band + 62)
         case .page(.home):
             // One card in front of a stack (cards behind peek out a little), then the GIF row. The media
             // column swipes through sources and the Active column scrolls, so neither makes the island grow.
             let card: CGFloat = media > 0 ? 74 + 2 * 5 : 48   // front card plus its row of dots (cards behind peek out to the side)
             let gifs: CGFloat = gifRow && media > 0 ? SongGifRow.height + 8 : 0
             return CGSize(width: Self.width, height: band + max(140, 18 + card + gifs))
-        case .page(.apps):
-            return CGSize(width: Self.width, height: band + 168)
         case .page(.tool):
             return CGSize(width: Self.width, height: band + Self.toolHeight)
         }
@@ -76,6 +90,8 @@ final class IslandWindowController {
     /// Whether this hover already showed "Island is in use" (shown again only after the pointer leaves).
     private var shownHeldThisHover = false
     private var bag = Set<AnyCancellable>()
+    private var browse: BrowseController?
+    private var clickMonitor: Any?
 
     init(hub: IslandHub) {
         self.hub = hub
@@ -93,6 +109,13 @@ final class IslandWindowController {
         t.tolerance = 0.01
         RunLoop.main.add(t, forMode: .common)
         timer = t
+        browse = BrowseController(hub: hub)
+        // A click in another app lets go of a tool page opened from the browse panels (see `keepOpenUntilVisited`).
+        clickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            MainActor.assumeIsolated {
+                if self?.hub.keepOpenUntilVisited == true { self?.hub.keepOpenUntilVisited = false }
+            }
+        }
     }
 
     /// The built-in screen with the notch; otherwise the main screen.
@@ -124,37 +147,57 @@ final class IslandWindowController {
     /// The island's current target rectangle, in screen coordinates.
     private func islandRect() -> NSRect {
         guard let screen, let metrics else { return .zero }
-        let s = metrics.size(for: hub.display, media: hub.mediaItems.count, gifRow: hub.gifs.showsRow, tools: hub.tools.count)
+        let s = metrics.size(for: hub.display, media: hub.mediaItems.count, gifRow: hub.gifs.showsRow, tools: hub.tools.count,
+                             wideAlert: hub.alert?.breadcrumb.isEmpty == false)
         return NSRect(x: screen.frame.midX - s.width / 2, y: screen.frame.maxY - s.height,
                       width: s.width, height: s.height)
     }
 
-    private func hotZone() -> NSRect {
+    /// The notch on screen (without one, a thin sliver at the top centre). The island opens when the pointer comes
+    /// within `IslandMetrics.hoverRadius` of it.
+    private func notchRect() -> NSRect {
         guard let screen, let metrics else { return .zero }
-        // Generous, so the island opens before the pointer drifts onto the menu bar beside it:
-        // the notch plus 70 pt each side, and 16 pt below it.
-        let w = metrics.notch.width + 140
-        let h = (metrics.hasNotch ? metrics.notch.height : 6) + 16
-        // A little past the top edge too, since the pointer stops at the very top row.
-        return NSRect(x: screen.frame.midX - w / 2, y: screen.frame.maxY - h, width: w, height: h + 2)
+        let w = metrics.notch.width
+        let h = metrics.hasNotch ? metrics.notch.height : 6
+        return NSRect(x: screen.frame.midX - w / 2, y: screen.frame.maxY - h, width: w, height: h)
     }
 
-    /// For checking the layout: `ISLAND_PIN_OPEN=home` (or `apps`) keeps the island open on that page; `held` shows
-    /// the "Island is in use" pop-up. It lets go by itself after 10 s.
+    /// For checking the layout: `ISLAND_PIN_OPEN=home` (or `tool:<id>`) keeps the island open on that page; `browse`
+    /// opens the search panels under the notch (`browse:<text>` with that text typed); `ask:<text>` runs a typed command; `held` shows the "Island is in use" pop-up. It lets go by itself after 10 s.
     /// The pin lasts only 10 s after launch, so a test can never leave the island stuck open.
     private static let pinnedPage = ProcessInfo.processInfo.environment["ISLAND_PIN_OPEN"]
     private static let pinUntil = Date().addingTimeInterval(10)
+    private var ranPinnedAsk = false
+    private var openedPinnedBrowse = false
 
     private func tick() {
         guard let panel else { return }
         if let pin = Self.pinnedPage, Date() < Self.pinUntil {
             if pin == "held" { hub.showHeld(by: "syncType"); return }
+            if pin.hasPrefix("ask:") {
+                // Runs the typed command once, as if typed in the search field and sent with Return.
+                if !ranPinnedAsk, case .command(let c) = CommandParser(catalog: hub.commandCatalog()).parse(String(pin.dropFirst(4))) {
+                    hub.run(c)
+                }
+                ranPinnedAsk = true
+                return
+            }
+            if pin == "browse" || pin.hasPrefix("browse:") {
+                // Once only: a click elsewhere must be able to close it (and give the keyboard back).
+                if !openedPinnedBrowse { openedPinnedBrowse = true; hub.browseQuery = String(pin.dropFirst(7)); hub.openBrowse() }
+                return
+            }
             if !hub.expanded { hub.expand() }
-            if pin == "apps", hub.page != .apps { hub.open(.apps) }
             if pin.hasPrefix("tool:"), hub.page != .tool(String(pin.dropFirst(5))) { hub.open(.tool(String(pin.dropFirst(5)))) }
             return
         }
         let p = NSEvent.mouseLocation
+        // The browse panels are under the notch: hovering there is for them, not for opening the island.
+        if hub.browsing, !hub.expanded {
+            enteredAt = nil
+            if !panel.ignoresMouseEvents { panel.ignoresMouseEvents = true }
+            return
+        }
         // Closed, with the pointer well below the top of the screen: nothing to work out (this runs 20 times a
         // second, and sizing the island walks the media list).
         if !hub.expanded, let screen, p.y < screen.frame.maxY - 200 || !screen.frame.contains(p) {
@@ -170,8 +213,10 @@ final class IslandWindowController {
             enteredAt = nil
             // A bit of slack so brushing the edge doesn't close it. Typing into a field keeps it open.
             let inside = island.insetBy(dx: -14, dy: -14).contains(p)
-            // Also stays open while a knob is being dragged, even if the pointer wanders off.
-            if inside || panel.isKeyWindow || NSEvent.pressedMouseButtons != 0 {
+            if inside, hub.keepOpenUntilVisited { hub.keepOpenUntilVisited = false }
+            // Also stays open while a knob is being dragged, even if the pointer wanders off, and when it was opened
+            // from the browse panels until the pointer has been over it.
+            if inside || panel.isKeyWindow || NSEvent.pressedMouseButtons != 0 || hub.keepOpenUntilVisited {
                 leftAt = nil
             } else {
                 if leftAt == nil { leftAt = now }
@@ -186,7 +231,7 @@ final class IslandWindowController {
             // While an alert hangs below the notch, only the notch itself opens the island: the alert is much
             // bigger, and a pointer resting near the top of the screen would otherwise open it at once and hide the alert.
             let opensOnIsland = hub.display != .collapsed && hub.display != .alert
-            if hotZone().contains(p) || (opensOnIsland && island.insetBy(dx: -8, dy: -8).contains(p)) {
+            if IslandMetrics.isNear(p, notch: notchRect()) || (opensOnIsland && island.insetBy(dx: -8, dy: -8).contains(p)) {
                 if enteredAt == nil { enteredAt = now }
                 if now.timeIntervalSince(enteredAt!) > 0.08 {
                     enteredAt = nil
@@ -234,21 +279,26 @@ final class IslandPanel: NSPanel {
     /// ⌘X/C/V/A/Z in text fields. Island never becomes the active app (the panel doesn't activate it), so these are
     /// sent straight to the focused field here rather than relying on the menu bar.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        Self.sendEditShortcut(event, from: self) || super.performKeyEquivalent(with: event)
+    }
+
+    /// Sends ⌘X/C/V/A/Z (and ⇧⌘Z) to the focused field. True if it was one of them and something handled it.
+    static func sendEditShortcut(_ event: NSEvent, from window: NSWindow) -> Bool {
         let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        if mods == .command || mods == [.command, .shift], let key = event.charactersIgnoringModifiers?.lowercased() {
-            let action: Selector?
-            switch (key, mods.contains(.shift)) {
-            case ("x", false): action = #selector(NSText.cut(_:))
-            case ("c", false): action = #selector(NSText.copy(_:))
-            case ("v", false): action = #selector(NSText.paste(_:))
-            case ("a", false): action = #selector(NSText.selectAll(_:))
-            case ("z", false): action = Selector(("undo:"))
-            case ("z", true): action = Selector(("redo:"))
-            default: action = nil
-            }
-            if let action, NSApp.sendAction(action, to: nil, from: self) { return true }
+        guard mods == .command || mods == [.command, .shift], let key = event.charactersIgnoringModifiers?.lowercased()
+        else { return false }
+        let action: Selector?
+        switch (key, mods.contains(.shift)) {
+        case ("x", false): action = #selector(NSText.cut(_:))
+        case ("c", false): action = #selector(NSText.copy(_:))
+        case ("v", false): action = #selector(NSText.paste(_:))
+        case ("a", false): action = #selector(NSText.selectAll(_:))
+        case ("z", false): action = Selector(("undo:"))
+        case ("z", true): action = Selector(("redo:"))
+        default: action = nil
         }
-        return super.performKeyEquivalent(with: event)
+        guard let action else { return false }
+        return NSApp.sendAction(action, to: nil, from: window)
     }
     override var canBecomeMain: Bool { false }
 

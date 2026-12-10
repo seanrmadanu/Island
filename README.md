@@ -11,7 +11,12 @@ Move the pointer onto the notch. The island grows out of it:
 - **Left:** the time and date.
 - **Middle:** active tasks, one row per running tool (for example "Listening for "Sean""). Click a row to open that tool's settings.
 - **Right:** what's playing in Music or Spotify, with previous, play/pause and next. Under it, a stack with one row per app that is making sound, each with − and + to turn that app alone down or up (0% to 150%).
-- **Apps (grid icon, top right):** every tool built so far. Click one for its settings. This page also has "Open Island at login" and "Quit Island".
+- **Search and browse (grid icon, top right):** two panels drop below the notch, like Spotlight: a "Search or Ask"
+  field and a list of Tools ⌘1, Active ⌘2, Settings ⌘3 and Island ⌘4 (Open at login, Make a tool, Quit Island). Type to
+  find a tool or setting, or type a command and press Return: "open Timer", "turn Awareness off", "turn off knock
+  alerts", "make the prompter text bigger". Island makes the change and drops a confirmation saying what changed and
+  where that setting lives (Island › Awareness › Knocks & doorbells). If a command fits several settings, it lists them
+  and changes nothing.
 
 Move the pointer away and it tucks back into the notch. While you type in a field it stays open;
 press Esc or click elsewhere to let it close.
@@ -56,7 +61,8 @@ Island is ad-hoc signed, so macOS may ask again after each rebuild.
 ## Adding a tool
 
 Make a class that conforms to `IslandTool` (Sources/Island/Hub/IslandHub.swift): a name, icon,
-`start(hub:)`, `stop()` and a SwiftUI settings view. Add it to the list in `main.swift`. A tool can
+`start(hub:)`, `stop()` and a SwiftUI settings view. Optionally list `settings` (Hub/Ask/ToolSetting.swift) so they can
+be changed by typing in the search field, and `aliases` for other names. Add it to the list in `main.swift`. A tool can
 post a row to the middle column with `hub.setActivity(...)` and drop an alert with `hub.showAlert(...)`.
 Awareness (Sources/Island/Tools/Awareness) is the example.
 

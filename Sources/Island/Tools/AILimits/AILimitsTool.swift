@@ -236,3 +236,19 @@ private struct AILimitsSources: View {
         }
     }
 }
+
+// MARK: - Settings Island can change by name
+
+extension AILimitsTool {
+    var aliases: [String] { ["limits", "usage"] }
+
+    var settings: [ToolSetting] {
+        [
+            ToolSetting(id: "aiLimits.resetAlerts", path: ["Alert when a limit resets"], keywords: ["reset alerts"],
+                        kind: .toggle(get: { [unowned self] in resetAlerts }, set: { [unowned self] in setResetAlerts($0) })),
+            .choice(id: "aiLimits.interval", path: ["Re-read every"], keywords: ["refresh", "check every"],
+                    options: AILimitsTool.intervals.map { ($0, "\(Int($0)) min") },
+                    get: { [unowned self] in minutes }, set: { [unowned self] in setMinutes($0) }),
+        ]
+    }
+}

@@ -571,3 +571,34 @@ struct BehindMeSettingsView: View {
             .labelsHidden()
     }
 }
+
+// MARK: - Settings Island can change by name
+
+extension BehindMeTool {
+    var aliases: [String] { ["stranger alerts", "someone behind me"] }
+
+    var settings: [ToolSetting] {
+        [
+            .choice(id: "behindMe.range", path: ["Alert when a stranger is"], keywords: ["distance", "range", "how close"],
+                    ordered: false,
+                    options: [(0.0, "Anywhere", ["any distance", "anywhere in view"]),
+                              (3.0, useFeet ? "10 ft" : "3 m", []), (2.0, useFeet ? "7 ft" : "2 m", []),
+                              (1.2, useFeet ? "4 ft" : "1.2 m", [])],
+                    get: { [unowned self] in alertRange }, set: { [unowned self] in alertRange = $0 }),
+            ToolSetting(id: "behindMe.voice", path: ["Speak warnings"], keywords: ["voice", "spoken warnings", "talk"],
+                        kind: .toggle(get: { [unowned self] in voiceOn }, set: { [unowned self] in voiceOn = $0 })),
+            ToolSetting(id: "behindMe.sound", path: ["Play sound"], keywords: ["beep"],
+                        kind: .toggle(get: { [unowned self] in soundOn }, set: { [unowned self] in soundOn = $0 })),
+            ToolSetting(id: "behindMe.feet", path: ["Use feet"], keywords: ["imperial units"],
+                        kind: .toggle(get: { [unowned self] in useFeet }, set: { [unowned self] in useFeet = $0 })),
+            ToolSetting(id: "behindMe.testMode", path: ["Test mode (I'm a stranger)"], keywords: ["test mode"],
+                        kind: .toggle(get: { [unowned self] in testMode }, set: { [unowned self] in testMode = $0 })),
+            ToolSetting(id: "behindMe.showKnown", path: ["Show them in blue"], keywords: ["known people", "friends"],
+                        kind: .toggle(get: { [unowned self] in showKnown }, set: { [unowned self] in showKnown = $0 })),
+            // Strict to loose.
+            .choice(id: "behindMe.tolerance", path: ["Face matching"], keywords: ["face recognition", "face match"],
+                    options: [(1.3, "Strict", ["stricter"]), (1.6, "Normal", ["default"]), (2.0, "Loose", ["looser"])],
+                    get: { [unowned self] in tolerance }, set: { [unowned self] in tolerance = $0 }),
+        ]
+    }
+}
