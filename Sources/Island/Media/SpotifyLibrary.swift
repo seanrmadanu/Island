@@ -232,7 +232,9 @@ final class SpotifyLibrary: ObservableObject {
     private enum Keychain {
         static let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                            kSecAttrService as String: "Island Spotify", kSecAttrAccount as String: "tokens"]
+        // Not under the unit tests (see `Secrets.keychainAllowed`).
         static func load() -> Data? {
+            guard Secrets.keychainAllowed else { return nil }
             var q = query
             q[kSecReturnData as String] = true
             q[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -240,6 +242,7 @@ final class SpotifyLibrary: ObservableObject {
             return SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess ? out as? Data : nil
         }
         static func save(_ data: Data) {
+            guard Secrets.keychainAllowed else { return }
             if SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary) == errSecItemNotFound {
                 var q = query
                 q[kSecValueData as String] = data
@@ -247,7 +250,7 @@ final class SpotifyLibrary: ObservableObject {
                 SecItemAdd(q as CFDictionary, nil)
             }
         }
-        static func delete() { SecItemDelete(query as CFDictionary) }
+        static func delete() { if Secrets.keychainAllowed { SecItemDelete(query as CFDictionary) } }
     }
 }
 

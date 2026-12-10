@@ -9,6 +9,11 @@ enum Secrets {
     private static var cache: [String: String] = [:]
     private static let lock = NSLock()
 
+    /// False while the unit tests run. The test runner isn't signed like Island.app, so every Keychain read from it
+    /// made macOS ask for the login Keychain password (several times a run). Under tests, keys live in memory only.
+    static let keychainAllowed = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
+        && NSClassFromString("XCTestCase") == nil
+
     /// The saved key, or nil when there isn't one.
     static func get(_ name: String) -> String? {
         lock.lock(); defer { lock.unlock() }
@@ -41,6 +46,7 @@ enum Secrets {
     }
 
     private static func load(_ name: String) -> String? {
+        guard keychainAllowed else { return nil }
         var q = query(name)
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -51,6 +57,7 @@ enum Secrets {
 
     @discardableResult
     private static func save(_ name: String, _ value: String) -> Bool {
+        guard keychainAllowed else { return true }
         let data = Data(value.utf8)
         let status = SecItemUpdate(query(name) as CFDictionary, [kSecValueData as String: data] as CFDictionary)
         if status == errSecSuccess { return true }
@@ -61,5 +68,8 @@ enum Secrets {
         return SecItemAdd(q as CFDictionary, nil) == errSecSuccess
     }
 
-    private static func delete(_ name: String) { SecItemDelete(query(name) as CFDictionary) }
+    private static func delete(_ name: String) {
+        guard keychainAllowed else { return }
+        SecItemDelete(query(name) as CFDictionary)
+    }
 }
