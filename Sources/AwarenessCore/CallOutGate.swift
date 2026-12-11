@@ -90,3 +90,31 @@ extension CallOutGate {
         return heardUntil - end >= quickSilence ? (.callOut, "") : (.undecided, "")
     }
 }
+
+extension CallOutGate {
+    /// Words the recognizer writes when someone else says "Sean" (other voices, accents, distance): heard in tests as
+    /// "son", "shon", "shan", "shown". They're ordinary words too ("your son", "the show was"), so they only count
+    /// when said like a call: see `nameLikeJudge`.
+    public static let seanSoundAlikes: Set<String> = ["son", "shon", "shan", "shane", "shown", "sian", "seon", "shawne",
+                                                       "seann", "shone", "sean's", "shorn"]
+
+    /// Words that typically follow a name when calling someone: "son, come here", "shon can you", "shan, dinner".
+    public static let callFollowers: Set<String> = ["come", "can", "could", "dinner", "phone", "look", "are", "where",
+        "wake", "get", "help", "quick", "listen", "please", "hey", "yo", "you", "your", "do", "did", "what", "lunch",
+        "food", "door", "there", "here", "over", "check", "hurry", "time", "call", "someone", "mom", "dad", "we",
+        "i", "it", "its", "lets", "let", "are", "is", "wanna", "want", "need", "got", "have"]
+
+    /// A sound-alike of the name counts as the name when it starts a fresh utterance (nothing, a pause, or a call word
+    /// before it) and is followed by silence, a call word, or a typical follow-up ("son, can you help").
+    public static func nameLikeJudge(words: [Word], index: Int, heardUntil: Double,
+                                     isCallWord: (Int) -> Bool) -> Verdict {
+        guard index >= 0, index < words.count else { return .notCallOut }
+        let w = words[index]
+        if index > 0, !isCallWord(index - 1), w.start - words[index - 1].end < quickPause { return .notCallOut }
+        let next = index + 1
+        if next < words.count, words[next].start - w.end <= 1.2 {
+            return isCallWord(next) || callFollowers.contains(words[next].text) ? .callOut : .notCallOut
+        }
+        return heardUntil - w.end >= quickSilence ? .callOut : .undecided
+    }
+}

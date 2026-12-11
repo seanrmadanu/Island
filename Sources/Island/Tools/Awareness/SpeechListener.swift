@@ -58,6 +58,8 @@ final class SpeechListener: @unchecked Sendable {
     private static let aliases: [String: String] = ["you": "yo", "yoh": "yo", "yow": "yo",
                                                     "high": "hi", "hai": "hi", "hay": "hey", "hate": "hey"]
     private let contextual: [String]
+    /// The name list has Sean (or a spelling of it): its sound-alikes count when said like a call.
+    private let listensForSean: Bool
     private static let nameSpellings: Set<String> = ["sean", "shawn", "shaun", "shon"]
 
     private let queue = DispatchQueue(label: "awareness.speech")
@@ -90,6 +92,7 @@ final class SpeechListener: @unchecked Sendable {
         names = TriggerMatcher(phrases: nameList)
         self.greetings = greetings.isEmpty ? nil : TriggerMatcher(phrases: greetings)
         contextual = phrases + greetings + ["excuse me", "hey Sean", "yo Sean"]
+        listensForSean = nameList.contains { Self.nameSpellings.contains($0.lowercased()) }
     }
 
     static func requestAuthorization(_ done: @escaping (Bool) -> Void) {
@@ -166,6 +169,7 @@ final class SpeechListener: @unchecked Sendable {
         if let a { a(buffer) } else { s?.append(buffer, at: t) }
     }
 
+
     static let traceHits = CommandLine.arguments.contains("--listen-test")
     private func heardUntilLocked() -> Double { firstFrame < 0 ? 0 : Double(latestFrame - firstFrame) / sampleRate }
 
@@ -183,6 +187,7 @@ final class SpeechListener: @unchecked Sendable {
 
     /// `defaults write <Island> awareness.debugWords -bool YES`: logs what the recognizer hears (for diagnosing).
     static let debugWords = UserDefaults.standard.bool(forKey: "awareness.debugWords")
+        || CommandLine.arguments.contains("--listen-test")
 
     private func process(_ words: [Word]) {
         lock.lock()
@@ -222,6 +227,24 @@ final class SpeechListener: @unchecked Sendable {
         // Casual call-outs: as soon as the quick gate is sure.
         let gateWords = words.map { CallOutGate.Word(text: $0.text, start: $0.start, end: $0.end) }
         var undecided = false
+
+        // Sound-alikes of the name (other people's voices often come out as "son", "shon", "shown"): only when said
+        // like a call. Reported as the name, so the name's cooldown covers both.
+        if listensForSean {
+            for (k, t) in tokens.enumerated() where !callIndex.contains(k) && CallOutGate.seanSoundAlikes.contains(t) {
+                let w = words[k]
+                if alreadyHandled("name", at: w.start, timed: w.timed) { continue }
+                switch CallOutGate.nameLikeJudge(words: gateWords, index: k, heardUntil: heard,
+                                                 isCallWord: { callIndex.contains($0) }) {
+                case .callOut:
+                    report(Hit(kind: .name, phrase: t, canonical: "name", transcript: transcript,
+                               startFrame: frame(w), endFrame: frame(w, end: true),
+                               latency: w.timed ? heard - w.end : nil), at: w.start, timed: w.timed, key: "name")
+                case .undecided: undecided = true
+                case .notCallOut: break
+                }
+            }
+        }
         func judge(index: Int, length: Int, phrase: String, canonical: String, strict: Bool) {
             let w = words[index], last = words[index + length - 1]
             if alreadyHandled(canonical, at: w.start, timed: w.timed) { return }

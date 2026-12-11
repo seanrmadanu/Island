@@ -25,7 +25,7 @@ enum ListenTest {
         do {
             listener = try SpeechListener(localeID: config.locale, phrases: config.triggerPhrases,
                                           greetings: config.greetingPhrases, sampleRate: rate,
-                                          allowServer: config.allowServerRecognition)
+                                          allowServer: config.allowServerRecognition || ProcessInfo.processInfo.environment["ISLAND_SERVER"] != nil)
         } catch { print("Listener failed: \(error.localizedDescription)"); return 1 }
 
         let lock = NSLock()
@@ -95,7 +95,8 @@ enum ListenTest {
         var falseAlerts: [String] = []
         for (t, h) in alerts {
             // Credit the earliest uncredited clip that expects this word and ended at most 6 s before.
-            if let i = played.indices.first(where: { played[$0].latency == nil && played[$0].clip.expect != "-"
+            // Latest clip that started before the alert: an earlier missed clip must not take the credit.
+            if let i = played.indices.last(where: { played[$0].latency == nil && played[$0].clip.expect != "-"
                     && matches(played[$0].clip.expect, h) && t.timeIntervalSince(played[$0].start) > -0.1
                     && t.timeIntervalSince(played[$0].end) < 6 }) {
                 played[i].latency = t.timeIntervalSince(played[i].end)
@@ -106,13 +107,15 @@ enum ListenTest {
         }
         say("cooldown \(cooldown) s, engine: \(listener.engineName)")
         for m in statuses { say("status: \(m)") }
-        for kind in ["solo", "quick"] {
+        var kinds: [String] = []
+        for p in played where !kinds.contains(p.clip.kind) && p.clip.expect != "-" { kinds.append(p.clip.kind) }
+        for kind in kinds {
             let group = played.filter { $0.clip.kind == kind }
             let caught = group.compactMap(\.latency)
             let avg = caught.isEmpty ? 0 : caught.reduce(0, +) / Double(caught.count)
             say("\(kind): caught \(caught.count)/\(group.count), average \(String(format: "%.2f", avg)) s after the word ended")
             for p in group {
-                say("  \(p.clip.text.padding(toLength: 10, withPad: " ", startingAt: 0)) "
+                say("  \(p.clip.text.padding(toLength: 48, withPad: " ", startingAt: 0)) "
                     + (p.latency.map { String(format: "%.2f s", $0) } ?? "missed"))
             }
         }
