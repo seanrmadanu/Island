@@ -175,6 +175,35 @@ final class AwarenessTool: ObservableObject, IslandTool {
         self.knocks = knockDetector
         Log.write("Listening: \(device.name), \(channels) ch, \(Int(capture.sampleRate)) Hz")
         setStatus("Listening on \(device.name)", ok: true)
+        watchAudio(capture, device: device.name)
+    }
+
+    /// Restarts in a row because no audio came; reset once audio flows.
+    private var silentRestarts = 0
+
+    /// Checks that the microphone really delivers audio. macOS can start the engine but refuse the tap when the
+    /// device changes while it starts ("Format mismatch ... Failed to create tap" in the system log): Awareness
+    /// then looks fine but hears nothing. No audio for 3 s, or audio that stops for 5 s, starts listening again.
+    private func watchAudio(_ capture: AudioCapture, device: String) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self, weak capture] in
+            guard let self, let capture, self.capture === capture, !self.paused else { return }
+            let last = capture.lastBuffer
+            if let last, Date().timeIntervalSince(last) < 5 {
+                self.silentRestarts = 0
+                self.watchAudio(capture, device: device)
+                return
+            }
+            self.silentRestarts += 1
+            guard self.silentRestarts <= 5 else {
+                self.setStatus("No sound is coming from \(device). Pick another microphone in Awareness settings.", ok: false)
+                return
+            }
+            Log.write("No audio from \(device) for a few seconds (\(last == nil ? "never started" : "stopped")); restarting")
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(self.silentRestarts - 1)) { [weak self] in
+                guard let self, !self.paused, self.capture === capture else { return }
+                self.startListening()
+            }
+        }
     }
 
     private func stopListening() {

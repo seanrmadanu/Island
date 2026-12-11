@@ -45,12 +45,29 @@ enum AudioDevices {
            let match = all.first(where: { $0.name.localizedCaseInsensitiveContains(wanted) }) {
             return match
         }
-        return all
-            .filter { !$0.isBluetooth && !$0.isVirtual }
+        let usable = all.filter { !$0.isBluetooth && !$0.isVirtual }
+        // A real mic array (ReSpeaker) gives direction finding: worth taking over the Mac's own mic.
+        if let array = usable.first(where: { $0.name.localizedCaseInsensitiveContains("respeaker") }) { return array }
+        // Otherwise the mic macOS itself uses (System Settings > Sound > Input). Picking the input with the most
+        // channels used to grab USB audio adapters and docks ("USB2 Digital Audio") with nothing plugged into
+        // them, so Awareness listened to silence.
+        if let id = defaultInputID(), let d = usable.first(where: { $0.id == id }) { return d }
+        return usable
             .max { a, b in
                 if a.channels != b.channels { return a.channels < b.channels }
                 return rank(a) < rank(b)
             }
+    }
+
+    /// The system's default input device.
+    static func defaultInputID() -> AudioDeviceID? {
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice,
+                                              mScope: kAudioObjectPropertyScopeGlobal,
+                                              mElement: kAudioObjectPropertyElementMain)
+        var id = AudioDeviceID(0)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        let err = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &id)
+        return err == noErr && id != 0 ? id : nil
     }
 
     /// Tie-break among inputs with the same channel count. The headphone-jack mic ("External

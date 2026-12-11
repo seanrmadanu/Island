@@ -28,6 +28,12 @@ final class AudioCapture {
     var mixChannels: [Int] = []
     /// Called on the audio thread with a mono buffer and the absolute frame index of its first sample.
     var onSpeechBuffer: (@Sendable (AVAudioPCMBuffer, Int64) -> Void)?
+    /// When the last buffer arrived (nil: none yet). Read on the main thread for the no-audio check.
+    private let lastLock = NSLock()
+    private var _lastBuffer: Date?
+    var lastBuffer: Date? { lastLock.lock(); defer { lastLock.unlock() }; return _lastBuffer }
+    private var levelPeak: Float = 0
+    private var levelSince = Date()
     /// Called on the main thread when the device or its format changes (e.g. unplugged).
     var onConfigurationChange: (@Sendable () -> Void)?
     private var monoFormat: AVAudioFormat?
@@ -44,7 +50,10 @@ final class AudioCapture {
                                               UInt32(MemoryLayout<AudioDeviceID>.size))
             if status != noErr { throw CaptureError.cannotSelectDevice(status) }
         }
-        let format = input.outputFormat(forBus: 0)
+        // The device's own format: after switching device the output side can still report the old device's
+        // rate (44.1 kHz for a 48 kHz mic), and a tap in that format is refused, so no audio ever arrives.
+        let hw = input.inputFormat(forBus: 0)
+        let format = hw.sampleRate > 0 && hw.channelCount > 0 ? hw : input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else { throw CaptureError.noInputFormat }
         sampleRate = format.sampleRate
         channelCount = Int(format.channelCount)
@@ -73,6 +82,7 @@ final class AudioCapture {
         guard let ring, let monoFormat, let data = buffer.floatChannelData else { return }
         let frames = Int(buffer.frameLength)
         guard frames > 0 else { return }
+        lastLock.lock(); _lastBuffer = Date(); lastLock.unlock()
         let chs = Int(buffer.format.channelCount)
         let interleaved = buffer.format.isInterleaved
         @inline(__always) func sample(_ ch: Int, _ f: Int) -> Float {
@@ -94,6 +104,14 @@ final class AudioCapture {
                 var s: Float = 0
                 for c in list { s += sample(c, f) }
                 out[f] = s * scale
+            }
+        }
+        if SpeechListener.debugWords, let d = mono.floatChannelData?[0], mono.frameLength > 0 {
+            var peak: Float = 0
+            for i in 0..<Int(mono.frameLength) { peak = max(peak, abs(d[i])) }
+            levelPeak = max(levelPeak, peak)
+            if Date().timeIntervalSince(levelSince) > 2 {
+                Log.write(String(format: "Mic peak over 2 s: %.4f", levelPeak)); levelPeak = 0; levelSince = Date()
             }
         }
         onSpeechBuffer?(mono, start)

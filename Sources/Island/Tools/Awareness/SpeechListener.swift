@@ -181,10 +181,14 @@ final class SpeechListener: @unchecked Sendable {
     /// when the word first showed up.
     struct Word { let text: String; let start: Double; let end: Double; let timed: Bool }
 
+    /// `defaults write <Island> awareness.debugWords -bool YES`: logs what the recognizer hears (for diagnosing).
+    static let debugWords = UserDefaults.standard.bool(forKey: "awareness.debugWords")
+
     private func process(_ words: [Word]) {
         lock.lock()
         lastWords = words
         lock.unlock()
+        if Self.debugWords { onDebug?("Words: " + words.suffix(8).map(\.text).joined(separator: " ")) }
         evaluate(words)
     }
 
