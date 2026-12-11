@@ -16,7 +16,7 @@ struct IslandMetrics: Equatable {
     /// How close the pointer has to come to the notch for the island to open, in points: the same reach to the
     /// sides and below, so the pointer doesn't have to land exactly on the notch. The one number to tune: larger
     /// opens from further away, but also when reaching for things just under the menu bar (browser tabs).
-    static let hoverRadius: CGFloat = 72
+    static let hoverRadius: CGFloat = 24
 
     /// Whether `p` is within `radius` of the notch rectangle `notch` (both in screen points). The area is the notch
     /// grown by `radius` with rounded corners. Above the notch counts as on it, since the pointer stops at the top edge.
