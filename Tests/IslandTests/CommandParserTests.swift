@@ -332,10 +332,12 @@ final class HoverAreaTests: XCTestCase {
         XCTAssertTrue(IslandMetrics.isNear(CGPoint(x: notch.maxX + d / 2, y: notch.minY - d / 2), notch: notch))
     }
 
-    func testReachesFurtherThanBefore() {
-        // It used to open only 16 pt below the notch.
-        XCTAssertGreaterThanOrEqual(IslandMetrics.hoverRadius, 48)
-        XCTAssertTrue(IslandMetrics.isNear(CGPoint(x: notch.midX, y: notch.minY - 40), notch: notch))
+    func testStaysCloseToTheNotch() {
+        // 72 pt caught browser tabs and menu bar icons beside the notch (10 Dec): it now reaches about a tab's height.
+        XCTAssertLessThanOrEqual(IslandMetrics.hoverRadius, 30)
+        XCTAssertTrue(IslandMetrics.isNear(CGPoint(x: notch.midX, y: notch.minY - 20), notch: notch))
+        XCTAssertFalse(IslandMetrics.isNear(CGPoint(x: notch.midX, y: notch.minY - 40), notch: notch))
+        XCTAssertFalse(IslandMetrics.isNear(CGPoint(x: notch.maxX + 40, y: notch.midY), notch: notch))
     }
 
     func testAConfirmationAlertIsWider() {

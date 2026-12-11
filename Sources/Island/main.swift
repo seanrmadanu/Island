@@ -104,7 +104,16 @@ if let i = CommandLine.arguments.firstIndex(of: "--mix-test"), CommandLine.argum
                    ("Espresso", "Sabrina Carpenter"), ("Murder In My Mind", "Kordhell")]
         // `--mix-test <out> small`: only the two small pools, over 20 sets.
         let small = CommandLine.arguments.contains("small")
-        let r = await SongGifs.mixTest(small ? [all[3], all[4]] : all, sets: small ? 20 : 4)
+        // `--songs <file>`: one "Title|Artist" per line instead of the built-in list. `fresh`: ask the AI again.
+        var songs = small ? [all[3], all[4]] : all
+        if let j = CommandLine.arguments.firstIndex(of: "--songs"), CommandLine.arguments.count > j + 1,
+           let text = try? String(contentsOfFile: CommandLine.arguments[j + 1], encoding: .utf8) {
+            songs = text.split(separator: "\n").compactMap { line in
+                let parts = line.split(separator: "|", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+                return parts.first.map { ($0, parts.count > 1 ? parts[1] : "") }
+            }
+        }
+        let r = await SongGifs.mixTest(songs, sets: small ? 20 : 4, fresh: CommandLine.arguments.contains("fresh"))
         try? r.write(toFile: out, atomically: true, encoding: .utf8)
         exit(0)
     }

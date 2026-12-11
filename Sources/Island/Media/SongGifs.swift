@@ -529,7 +529,14 @@ final class SongGifs: ObservableObject, IslandTool {
         }
         var ids = Set<String>()
         func keep(_ items: [[String: Any]], tier: String) -> [Gif] {
+            // Dancing or moving scenes of the work first (the scene the song is famous for), then animated ones.
+            func moving(_ item: [String: Any]) -> Bool {
+                let text = norm((item["title"] as? String ?? "") + " " + (item["slug"] as? String ?? "").replacingOccurrences(of: "-", with: " "))
+                return !Set(text.split(separator: " ").map(String.init)).isDisjoint(with: motionWords)
+            }
             let kept = items.filter { sourceMatch($0, core) }.sorted { a, b in
+                let ma = moving(a), mb = moving(b)
+                if ma != mb { return ma }
                 let sa = animationScore(a), sb = animationScore(b)
                 if sa != sb { return sa > sb }
                 return seed("\(songSeed)|\(a["id"] ?? "")") < seed("\(songSeed)|\(b["id"] ?? "")")
@@ -560,7 +567,10 @@ final class SongGifs: ObservableObject, IslandTool {
                       !(item["title"] as? String ?? "").trimmingCharacters(in: .whitespaces).isEmpty,
                       let hits = memeMatch(item, core), let gif = makeGif(item) else { continue }
                 var g = gif; g.tier = "meme"
-                picked[id] = Pick(gif: g, title: item["title"] as? String ?? "", score: 6 + hits,
+                // The meme is usually a dance: GIFs of the dancing moment go before stills of the same people.
+                let text = norm((item["title"] as? String ?? "") + " " + (item["slug"] as? String ?? "").replacingOccurrences(of: "-", with: " "))
+                let dancing = !Set(text.split(separator: " ").map(String.init)).isDisjoint(with: danceWords)
+                picked[id] = Pick(gif: g, title: item["title"] as? String ?? "", score: 6 + hits + (dancing ? 2 : 0),
                                   animation: animationScore(item), order: order)
             }
         }
@@ -647,10 +657,8 @@ final class SongGifs: ObservableObject, IslandTool {
             let ids = Set(list.map(\.id))
             list += arrange(topUp, strict: true).filter { !ids.contains($0.id) }
         }
-        if list.count < SongGifRow.maxShown {
-            let ids = Set(list.map(\.id))
-            list += arrange(first + topUp, strict: false).filter { !ids.contains($0.id) }
-        }
+        // Any style of dance only when no anime one was found at all, so the row never empties.
+        if list.isEmpty { list = arrange(first + topUp, strict: false) }
         return list
     }
 
@@ -659,10 +667,12 @@ final class SongGifs: ObservableObject, IslandTool {
         "bop", "bopping", "jam", "jamming", "headbang", "headbanging", "choreo", "choreography", "spin", "spinning",
         "jump", "jumping", "edit", "amv", "boogie", "swag", "strut", "fight", "battle", "club", "clubbing", "disco",
         "dancefloor", "raving"]
-    nonisolated private static let animeWords: Set<String> = ["anime", "chibi", "cartoon", "amv", "vtuber", "manga", "otaku",
-        "waifu", "kawaii", "miku", "hatsune", "mmd", "animated", "animation", "pixel", "8bit", "senpai", "hololive",
-        "konosuba", "jojo", "naruto", "slayer", "jujutsu", "kaisen", "csm", "chainsaw", "anya",
-        "haruhi", "nichijou", "kaguya", "bocchi", "evangelion", "sailor", "pokemon", "kirby"]
+    nonisolated private static let animeWords: Set<String> = ["anime", "chibi", "amv", "vtuber", "manga", "otaku",
+        "waifu", "kawaii", "miku", "hatsune", "mmd", "senpai", "hololive", "nijisanji", "vocaloid", "teto", "kasane",
+        "kagamine", "konosuba", "jojo", "naruto", "slayer", "jujutsu", "kaisen", "csm", "chainsaw", "anya", "haruhi",
+        "nichijou", "kaguya", "bocchi", "evangelion", "sailor", "pokemon", "kirby", "umamusume", "uma", "musume",
+        "madoka", "ddlc", "sayori", "monika", "touhou", "cirno", "edgerunners", "genshin", "honkai", "frieren", "oshi",
+        "dandadan", "konata", "azari", "gura", "pekora", "kobayashi", "kanna", "gintama"]
     nonisolated private static let notMoodWords: Set<String> = ["cat", "cats", "kitty", "dog", "puppy", "reaction",
         "stop", "fire", "burn", "facepalm", "eye", "roll", "shocked", "crying", "cry", "no", "yes", "ok", "okay",
         "thank", "thanks", "hello", "bye", "food", "eating", "sleep", "sleeping", "meme",
@@ -670,7 +680,7 @@ final class SongGifs: ObservableObject, IslandTool {
         "penguin", "marvel", "xmen", "harley", "quinn", "hbo", "hbomax", "adultswim",
         "disney", "pixar", "nickelodeon", "spongebob", "simpsons", "roblox", "adopt", "fortnite", "minecraft",
         "christmas", "xmas", "halloween", "thanksgiving", "easter", "valentines", "valentine", "4th", "july",
-        "birthday", "nba", "nfl", "sports", "aardman", "sealed", "netflix", "snl"]
+        "birthday", "nba", "nfl", "sports", "aardman", "sealed", "netflix", "snl", "nft", "basketball"]
 
     /// A mood GIF must name a dance or movement, nothing that marks a reaction GIF or a brand/holiday, and (when
     /// `anime`) look like anime or animation (a word for it, or the animated-style score).
@@ -682,7 +692,9 @@ final class SongGifs: ObservableObject, IslandTool {
         let text = Set(norm((item["title"] as? String ?? "") + " " + slug.replacingOccurrences(of: "-", with: " ") + " " + who)
             .split(separator: " ").map(String.init))
         guard !text.isDisjoint(with: motionWords), text.isDisjoint(with: notMoodWords) else { return false }
-        return !anime || !text.isDisjoint(with: animeWords) || animationScore(item) > 0
+        // Anime needs an anime word: "animation", "art" or a studio name also matches stock cartoon loops
+        // (Pop Art Dance, BuzzFeed Animation) that have nothing to do with the song.
+        return !anime || !text.isDisjoint(with: animeWords)
     }
 
     private static var giphyKeyNow: String { Secrets.get(keyName) ?? "" }
@@ -1332,13 +1344,13 @@ extension SongGifs {
     /// `Island --mix-test <out>`: for each song, asks the chosen AI (reusing a saved answer that already has the
     /// scene, so re-runs cost no AI calls; a new answer is saved, as playing the song would), gathers the GIF groups,
     /// and lists the scene, the group counts and the first 4 sets the row would show.
-    static func mixTest(_ songs: [(String, String)], sets: Int = 4) async -> String {
+    static func mixTest(_ songs: [(String, String)], sets: Int = 4, fresh: Bool = false) async -> String {
         var out = ""
         let choice = TagProviderChoice.current
         guard let key = choice.key else { return "No \(choice.label) key saved." }
         for (title, artist) in songs {
             let tagKey = SongTagStore.key(title: title, artist: artist)
-            let saved = SongTagStore.shared.tag(for: tagKey).flatMap { SongTagStore.shared.needsSourceCheck(tagKey) ? nil : $0 }
+            let saved = fresh ? nil : SongTagStore.shared.tag(for: tagKey).flatMap { SongTagStore.shared.needsSourceCheck(tagKey) ? nil : $0 }
             let result: Result<TagOutcome, SongTagError> = if let saved { .success(TagOutcome(tag: saved, model: "saved")) }
                 else { await SongTagStore.shared.ask(choice.provider, key: tagKey, title: title, artist: artist, apiKey: key) }
             guard case .success(let o) = result else {
@@ -1350,7 +1362,7 @@ extension SongGifs {
             out += "\(title) – \(artist) [\(o.model)]\n"
             out += "  scene: \(t.scene ?? "-"); visuals: \(t.visuals ?? []); vibe words: \(t.vibeWords ?? [])\n"
             out += "  scene searches: \(t.sceneQueries ?? [])\n"
-            out += "  meme: \(t.hasMeme ? (t.memeName ?? "?") : "none"); source: \(describeSource(t)); mood: \(t.mood)\n"
+            out += "  meme: \(t.hasMeme ? (t.memeName ?? "?") : "none") \(t.gifQueries); source: \(describeSource(t)) \(t.sourceQueries ?? []); mood: \(t.mood); \(o.searches) searches, \(String(format: "%.1f", o.seconds)) s\n"
             var g = await tagGroups(t, seed: sd)
             let wanted = Wanted(title: title, artist: artist, hook: t.hook ?? "")
             g.other = rank(await titlePicks(song: title, artist: artist, wanted: wanted,

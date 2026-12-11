@@ -35,6 +35,11 @@ struct SongTag: Codable, Equatable {
     var visuals: [String]? = nil
     var vibeWords: [String]? = nil
     var sceneQueries: [String]? = nil
+    /// The model that answered ("gemini-flash-lite-latest"); nil on answers saved before this was kept.
+    var model: String? = nil
+
+    /// Answered by the small fallback model (or not known): worth asking a bigger model again later.
+    var fromSmallModel: Bool { model.map { $0.contains("lite") } ?? true }
 
     /// A work the song really belongs to, sure enough to show its GIFs.
     var hasSource: Bool {
@@ -93,7 +98,10 @@ enum SongTagPrompt {
     static let system = """
     You are a pop-culture and internet-meme expert. Given a song, say whether it is famously tied to a specific \
     viral dance or meme (an anime, cartoon, video-game or animated character dance, or a well-known TikTok/Reels \
-    dance) and describe its mood. Use search to check recent TikTok/Instagram trends.
+    dance) and describe its mood.
+    If web search is available, search "<title> <artist> meme" and "<title> <artist> movie scene" first. Many songs \
+    are famous for one scene in a movie, show, anime or game (a dance, a lip-sync, an ending): think about that \
+    before answering source_type, and name it when you know it.
 
     Rules:
     - has_meme is true ONLY for a well-known meme tied to this exact track or its viral remix (examples: \
@@ -196,7 +204,8 @@ struct GeminiTagger: SongTagProvider {
     /// Tried in order: the always-current Flash alias, then fixed versions. A model that's gone (404)
     /// or busy (503) moves on to the next one.
     private static let models = ["gemini-flash-latest", "gemini-3.5-flash", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-flash-lite-latest"]
-    @MainActor private static var searchRefused = false
+    /// Models whose free web-search quota is used up (each model has its own), until when.
+    @MainActor private static var searchRefusedUntil: [String: Date] = [:]
     /// The model that answered last time goes first; a model that was busy (503) is skipped for 10 minutes.
     @MainActor private static var preferred: String?
     @MainActor private static var busyUntil: [String: Date] = [:]
@@ -211,10 +220,10 @@ struct GeminiTagger: SongTagProvider {
     func tag(title: String, artist: String, key: String) async -> Result<TagOutcome, SongTagError> {
         var last = SongTagError.failed("Couldn\u{2019}t reach the AI.")
         for model in await Self.order() {
-            var search = await !Self.searchRefused
+            var search = await (Self.searchRefusedUntil[model] ?? .distantPast) < Date()
             var r = await ask(model: model, title: title, artist: artist, key: key, search: search)
             if case .failure(.limit) = r, search {          // grounding quota: stop asking for search, retry without
-                await MainActor.run { Self.searchRefused = true }
+                await MainActor.run { Self.searchRefusedUntil[model] = Date().addingTimeInterval(6 * 3600) }
                 search = false
                 r = await ask(model: model, title: title, artist: artist, key: key, search: false)
             }
@@ -232,7 +241,11 @@ struct GeminiTagger: SongTagProvider {
                 await MainActor.run { Self.busyUntil[model] = Date().addingTimeInterval(why == "503" ? 600 : 86_400) }
                 last = .failed(why == "503" ? "Gemini is busy right now. Try again later." : "No Gemini Flash model was available.")
                 continue
-            case .failure(let e): return .failure(e)
+            case .failure(.badKey): return .failure(.badKey)
+            case .failure(let e):
+                // Timed out or an unreadable answer: the next (usually faster) model gets a turn.
+                last = e
+                continue
             }
         }
         return .failure(last)
@@ -258,6 +271,9 @@ struct GeminiTagger: SongTagProvider {
         do {
             let (data, response) = try await URLSession.shared.data(for: req)
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if ProcessInfo.processInfo.environment["ISLAND_TAG_DEBUG"] != nil {
+                FileHandle.standardError.write("Gemini \(model) search=\(search) status=\(status) \(String(data: data.prefix(2500), encoding: .utf8) ?? "")\n".data(using: .utf8)!)
+            }
             if status == 404 { return .failure(.failed("404")) }
             if status == 503 || status == 500 { return .failure(.failed("503")) }
             if status == 401 || status == 403 { return .failure(.badKey) }
@@ -394,7 +410,10 @@ final class SongTagStore {
     /// next time the song plays.
     func needsSourceCheck(_ key: String) -> Bool {
         guard let t = entries[key] else { return false }
-        return t.sourceType == nil || t.sceneQueries == nil
+        // The bigger models only answer about 20 songs a day on Gemini's free tier, so most songs get the small
+        // model. Those answers are asked again (at most twice a day, when the song plays) until a bigger one answers.
+        let smallAndOld = t.fromSmallModel && Date().timeIntervalSince(t.checked) > 12 * 3600
+        return t.sourceType == nil || t.sceneQueries == nil || smallAndOld
     }
 
     private var inflight: [String: Task<Result<TagOutcome, SongTagError>, Never>] = [:]
@@ -407,8 +426,26 @@ final class SongTagStore {
         inflight[key] = t
         let r = await t.value
         inflight[key] = nil
-        if case .success(let o) = r { save(o.tag, for: key) }
-        return r
+        guard case .success(var o) = r else { return r }
+        o.tag.model = o.model.isEmpty ? nil : o.model
+        o.tag = Self.merge(new: o.tag, old: entries[key])
+        save(o.tag, for: key)
+        return .success(o)
+    }
+
+    /// A small model's new answer doesn't throw away a meme or source an earlier answer found: the small model
+    /// often forgets them from one ask to the next.
+    static func merge(new: SongTag, old: SongTag?) -> SongTag {
+        guard let old, new.fromSmallModel else { return new }
+        var t = new
+        if old.hasMeme && old.confidence >= 0.5 && !(new.hasMeme && new.confidence >= 0.5) {
+            t.hasMeme = true; t.memeName = old.memeName; t.gifQueries = old.gifQueries; t.confidence = old.confidence
+        }
+        if old.hasSource && !new.hasSource {
+            t.sourceType = old.sourceType; t.sourceTitle = old.sourceTitle; t.sourceDetail = old.sourceDetail
+            t.sourceQueries = old.sourceQueries; t.sourceConfidence = old.sourceConfidence
+        }
+        return t
     }
 
     func save(_ tag: SongTag, for key: String) {
