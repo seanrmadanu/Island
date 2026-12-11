@@ -103,7 +103,7 @@ final class SpeechListener: @unchecked Sendable {
 
     func start() {
         lock.lock(); running = true; lock.unlock()
-        if #available(macOS 26, *), !Self.forceSF {
+        if #available(macOS 26, *), Self.useAnalyzer {
             let engine = AnalyzerEngine(localeID: localeID, contextual: contextual, sampleRate: sampleRate) { [weak self] words, final in
                 self?.process(words)
             }
@@ -129,9 +129,11 @@ final class SpeechListener: @unchecked Sendable {
         }
     }
 
-    /// For testing the fallback: `ISLAND_SPEECH_ENGINE=sf`.
-    static var forceSF: Bool { ProcessInfo.processInfo.environment["ISLAND_SPEECH_ENGINE"] == "sf"
-        || CommandLine.arguments.contains("--speech-sf") }
+    /// SFSpeechRecognizer is the default. SpeechAnalyzer (macOS 26) only with `ISLAND_SPEECH_ENGINE=analyzer`
+    /// (or `--speech-analyzer`): on 72 test calls from 12 voices (11 Dec) it caught 43 against SFSpeech's 51-52.
+    /// It often writes another voice's "Sean" as "sure" or "s", and missed far more quiet and far-away calls.
+    static var useAnalyzer: Bool { ProcessInfo.processInfo.environment["ISLAND_SPEECH_ENGINE"] == "analyzer"
+        || CommandLine.arguments.contains("--speech-analyzer") }
 
     private func startSF() {
         guard let r = SFSpeechRecognizer(locale: Locale(identifier: localeID)) else { return }

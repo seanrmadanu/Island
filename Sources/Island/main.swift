@@ -127,6 +127,14 @@ if let i = CommandLine.arguments.firstIndex(of: "--listen-test"), CommandLine.ar
     RunLoop.main.run()
 }
 
+// `Island --install-speech-model [locale]`: downloads Apple's on-device SpeechAnalyzer model (macOS 26+) for
+// Awareness and the Prompter, then quits. Awareness uses it from the next start.
+if let i = CommandLine.arguments.firstIndex(of: "--install-speech-model") {
+    let id = CommandLine.arguments.count > i + 1 ? CommandLine.arguments[i + 1] : "en-US"
+    Task { exit(await SpeechModelInstall.run(localeID: id)) }
+    RunLoop.main.run()
+}
+
 // `Island --compare-taggers`: compare the two song AIs in the terminal, then quit (no island).
 if CommandLine.arguments.contains("--compare-taggers") {
     let args = CommandLine.arguments
