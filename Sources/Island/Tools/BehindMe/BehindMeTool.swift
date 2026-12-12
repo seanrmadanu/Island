@@ -34,8 +34,8 @@ final class BehindMeTool: ObservableObject, IslandTool {
     private let cameraModel = CameraViewModel()
     private var cameraWindow: NSWindow?
     private var latest: Frame?
-    private var lastAlert = Date.distantPast
-    private var friendsShown = Set<String>()
+    private var rules = BehindMeRules()
+    private var ruleSettings: BehindMeRules.Settings { .init(range: alertRange, useFeet: useFeet, showKnown: showKnown) }
     private var lastActivityKey = ""
 
     // MARK: Settings (Island's own defaults, prefixed so they never mix with other tools)
@@ -110,10 +110,17 @@ final class BehindMeTool: ObservableObject, IslandTool {
         people = faces.summary
         watcher.onFrame = { [weak self] frame in self?.handle(frame) }
         sendOptions()
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.keepAlive.retryNow() }
+            }
         if watching { startWatching() } else { publishActivity() }
     }
 
     func stop() {
+        if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
+        wakeObserver = nil
+        keepAlive.stop()
         if watcher.isRunning { watcher.stop() }
         glow.show(false)
     }
@@ -126,37 +133,66 @@ final class BehindMeTool: ObservableObject, IslandTool {
         watcher.setOptions(WatchOptions(ignored: ignoredBoxes, testMode: testMode, tolerance: tolerance))
     }
 
+    /// Keeps the camera going: starts it again whenever frames stop coming, for as long as Behind Me is on.
+    private lazy var keepAlive: KeepAlive = {
+        let k = KeepAlive(silentMessage: "No picture from the camera. Another app may be using it; still trying.",
+                          open: { [weak self] done in self?.openCamera(done) },
+                          lastSign: { [weak self] in self?.watcher.lastFrame })
+        k.onState = { [weak self] in self?.cameraChanged($0) }
+        return k
+    }()
+    private var wakeObserver: NSObjectProtocol?
+
+    private struct CameraOff: LocalizedError { var errorDescription: String? { "Camera access is off" } }
+
     private func startWatching() {
-        switch AVCaptureDevice.authorizationStatus(for: .video) {
-        case .authorized:
-            do {
-                try watcher.start()
-                cameraProblem = nil
-                status = "Watching · all clear"
-            } catch {
-                cameraProblem = error.localizedDescription
+        status = "Starting the camera\u{2026}"
+        // Asks the first time; after that it answers straight away.
+        AVCaptureDevice.requestAccess(for: .video) { _ in
+            DispatchQueue.main.async {
+                guard self.watching else { return }
+                self.keepAlive.start()
             }
-        case .notDetermined:
-            status = "Asking for camera access\u{2026}"
-            AVCaptureDevice.requestAccess(for: .video) { granted in
-                DispatchQueue.main.async {
-                    guard self.watching else { return }
-                    if granted { self.startWatching() } else { self.cameraProblem = "Camera access is off" }
-                    self.publishActivity()
-                }
-            }
-        default:
-            cameraProblem = "Camera access is off"
         }
         publishActivity()
     }
 
+    private func openCamera(_ done: (Error?) -> Void) {
+        guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else { return done(CameraOff()) }
+        do {
+            try watcher.start()
+            done(nil)
+        } catch {
+            done(error)
+        }
+    }
+
+    private func cameraChanged(_ state: KeepAlive.State) {
+        switch state {
+        case .stopped: return
+        case .starting, .working: cameraProblem = nil
+        case .failing(let why):
+            // Never leave "all clear" (or a red glow) up from the last frame it saw.
+            if cameraProblem == nil, rules.hasSeenAnything {
+                hub?.showAlert(IslandAlert(symbol: "video.slash.fill", tint: .yellow, title: "Behind Me can\u{2019}t see right now",
+                                           subtitle: "It keeps trying by itself", seconds: 5))
+            }
+            cameraProblem = why
+            rules = BehindMeRules()
+            level = .none
+            glow.show(false)
+        }
+        if state != .working { status = "Starting the camera\u{2026}" }
+        publishActivity()
+    }
+
     private func stopWatching() {
+        keepAlive.stop()
         watcher.stop()
         level = .none
         latest = nil
         capturing = nil
-        friendsShown = []
+        rules = BehindMeRules()
         glow.show(false)
         status = "Off"
         cameraProblem = nil
@@ -173,105 +209,31 @@ final class BehindMeTool: ObservableObject, IslandTool {
         guard watching else { return }
         latest = frame
 
-        let you = frame.people.first { $0.atDesk }
-        let yourDistance = you?.distance ?? Watcher.assumedUserDistance
-        func behind(_ person: Person) -> Double { max(0.1, person.distance - yourDistance) }
-        // Where they'll be in about half a second, so someone rushing in is flagged before they arrive.
-        func soon(_ person: Person) -> Double { max(0.1, behind(person) - max(0, person.speed) * 0.6) }
-
-        let range = alertRange
-        let threats = frame.people
-            .filter { !$0.atDesk && $0.identity == .unknown }
-            .filter { range == 0 || soon($0) <= range }
-            .sorted { soon($0) < soon($1) }
-        let friends = frame.people.filter { if case .known = $0.identity { return !$0.atDesk } else { return false } }
-
-        let next = nextLevel(for: threats.first.map(soon))
-        if let nearest = threats.first, next > level, capturing == nil {
-            alert(next, distance: behind(nearest), count: threats.count, fast: nearest.speed > 1.2)
+        let outcome = rules.see(frame.people.map {
+            .init(distance: $0.distance, speed: $0.speed, identity: $0.identity, atDesk: $0.atDesk)
+        }, settings: ruleSettings, muted: capturing != nil, now: Date())
+        level = outcome.level
+        status = outcome.status
+        if let w = outcome.warning {
+            hub?.showAlert(IslandAlert(symbol: "person.fill.viewfinder", tint: w.level.color, title: w.title,
+                                       subtitle: w.subtitle, seconds: w.level == .close ? 6 : 4))
+            announcer.alert(w.spoken, speak: voiceOn, sound: soundOn, urgent: w.level == .close)
         }
-        level = next
-        glow.show(level == .close && capturing == nil)
-
         // A calm blue note the first time each person you know shows up behind you.
-        if showKnown, threats.isEmpty, capturing == nil {
-            for friend in friends {
-                guard case .known(let who) = friend.identity, !friendsShown.contains(who) else { continue }
-                friendsShown.insert(who)
-                hub?.showAlert(IslandAlert(symbol: "person.fill.checkmark", tint: BehindMeLevel.knownColor,
-                                           title: "\(who) behind you", subtitle: "About \(short(behind(friend))) away",
-                                           seconds: 3))
-            }
+        for g in outcome.greetings {
+            hub?.showAlert(IslandAlert(symbol: "person.fill.checkmark", tint: BehindMeLevel.knownColor,
+                                       title: "\(g.name) behind you", subtitle: g.subtitle, seconds: 3))
         }
-        let present = Set(friends.compactMap { if case .known(let n) = $0.identity { return n } else { return nil } })
-        friendsShown.formIntersection(present)
-
-        if let nearest = threats.first {
-            status = threatText(level, distance: behind(nearest), count: threats.count, fast: nearest.speed > 1.2)
-        } else if let friend = friends.min(by: { $0.distance < $1.distance }), case .known(let who) = friend.identity {
-            status = "\(who)\(friends.count > 1 ? " +\(friends.count - 1)" : "") behind you · ~\(short(behind(friend)))"
-        } else {
-            status = "Watching · all clear"
-        }
+        glow.show(level == .close && capturing == nil)
         publishActivity()
 
-        if cameraWindow?.isVisible == true { updateCameraView(frame, behind: behind) }
-    }
-
-    private func nextLevel(for distance: Double?) -> BehindMeLevel {
-        guard let distance else { return .none }
-        let raw = BehindMeLevel(behind: distance)
-        // Only step down once they're clearly past the boundary, so it doesn't flicker.
-        if raw < level, BehindMeLevel(behind: distance - 0.3) >= level { return level }
-        return raw
-    }
-
-    private func alert(_ level: BehindMeLevel, distance: Double, count: Int, fast: Bool) {
-        // Don't repeat a warning that went out a moment ago, unless they've come right up behind you.
-        guard level == .close || Date().timeIntervalSince(lastAlert) > 5 else { return }
-        lastAlert = Date()
-        let who = count > 1 ? "\(count) unknown people" : "Unknown person"
-        let spokenText: String
-        let title: String
-        switch level {
-        case .close:
-            spokenText = "\(who) right behind you"
-            title = "\(who) right behind you"
-        case .near:
-            spokenText = "\(who) behind you, about \(spoken(distance))"
-            title = "\(who) behind you"
-        case .far, .none:
-            spokenText = "\(who) in the room, about \(spoken(distance))"
-            title = "\(who) in the room"
-        }
-        hub?.showAlert(IslandAlert(symbol: "person.fill.viewfinder", tint: level.color, title: title,
-                                   subtitle: "About \(short(distance)) away\(fast ? " · coming fast" : "")",
-                                   seconds: level == .close ? 6 : 4))
-        announcer.alert(spokenText, speak: voiceOn, sound: soundOn, urgent: level == .close)
-    }
-
-    private func threatText(_ level: BehindMeLevel, distance: Double, count: Int, fast: Bool) -> String {
-        let who = count > 1 ? "\(count) unknown people" : "Unknown person"
-        let rush = fast ? " · coming fast" : ""
-        switch level {
-        case .close: return "\(who) right behind you · \(short(distance))\(rush)"
-        case .near: return "\(who) behind you · ~\(short(distance))\(rush)"
-        case .far, .none: return "\(who) in the room · ~\(short(distance))\(rush)"
+        if cameraWindow?.isVisible == true {
+            let yours = BehindMeRules.yourDistance(frame.people.first { $0.atDesk }?.distance)
+            updateCameraView(frame, behind: { max(0.1, $0.distance - yours) })
         }
     }
 
-    func short(_ metres: Double) -> String {
-        useFeet ? "\(max(1, Int((metres * 3.281).rounded()))) ft" : String(format: "%.1f m", metres)
-    }
-
-    private func spoken(_ metres: Double) -> String {
-        if useFeet {
-            let feet = max(1, Int((metres * 3.281).rounded()))
-            return feet == 1 ? "1 foot" : "\(feet) feet"
-        }
-        let half = max(0.5, (metres * 2).rounded() / 2)
-        return half == 1 ? "1 meter" : "\(half.formatted()) meters"
-    }
+    func short(_ metres: Double) -> String { ruleSettings.short(metres) }
 
     // MARK: Active column
 
@@ -349,7 +311,7 @@ final class BehindMeTool: ObservableObject, IslandTool {
         hub?.showAlert(IslandAlert(symbol: "person.fill.viewfinder", tint: BehindMeLevel.near.color,
                                    title: "Unknown person behind you", subtitle: "About \(short(1.8)) away (test)",
                                    seconds: 4))
-        announcer.alert("Unknown person behind you, about \(spoken(1.8))", speak: voiceOn, sound: soundOn, urgent: false)
+        announcer.alert("Unknown person behind you, about \(ruleSettings.spoken(1.8))", speak: voiceOn, sound: soundOn, urgent: false)
     }
 
     // MARK: Camera view window
@@ -391,27 +353,6 @@ final class BehindMeTool: ObservableObject, IslandTool {
         cameraModel.stats = String(format: "%.0f fps · %.0f ms per frame · %d %@", frame.fps, frame.milliseconds,
                                    frame.people.count, frame.people.count == 1 ? "person" : "people")
     }
-}
-
-/// How close the nearest unknown person behind you is.
-enum BehindMeLevel: Int, Comparable {
-    case none, far, near, close
-
-    init(behind metres: Double) {
-        self = metres < 1.0 ? .close : metres < 2.5 ? .near : .far
-    }
-
-    static func < (a: BehindMeLevel, b: BehindMeLevel) -> Bool { a.rawValue < b.rawValue }
-
-    var color: Color {
-        switch self {
-        case .none, .far: return Color(red: 1.0, green: 0.78, blue: 0.1)
-        case .near: return Color(red: 1.0, green: 0.5, blue: 0.1)
-        case .close: return Color(red: 0.95, green: 0.2, blue: 0.2)
-        }
-    }
-
-    static let knownColor = Color(red: 0.2, green: 0.55, blue: 0.95)
 }
 
 /// Plays the alert sound and reads the warning out loud.
@@ -584,7 +525,10 @@ extension BehindMeTool {
                     options: [(0.0, "Anywhere", ["any distance", "anywhere in view"]),
                               (3.0, useFeet ? "10 ft" : "3 m", []), (2.0, useFeet ? "7 ft" : "2 m", []),
                               (1.2, useFeet ? "4 ft" : "1.2 m", [])],
-                    get: { [unowned self] in alertRange }, set: { [unowned self] in alertRange = $0 }),
+                    get: { [unowned self] in alertRange }, set: { [unowned self] in alertRange = $0 })
+                .anyNumber(useFeet ? 2...50 : 0.5...15, useFeet ? .feet : .metres, step: useFeet ? 2 : 0.5,
+                           get: { [unowned self] in useFeet ? alertRange * 3.281 : alertRange },
+                           set: { [unowned self] in alertRange = useFeet ? $0 / 3.281 : $0 }),
             ToolSetting(id: "behindMe.voice", path: ["Speak warnings"], keywords: ["voice", "spoken warnings", "talk"],
                         kind: .toggle(get: { [unowned self] in voiceOn }, set: { [unowned self] in voiceOn = $0 })),
             ToolSetting(id: "behindMe.sound", path: ["Play sound"], keywords: ["beep"],
@@ -599,6 +543,34 @@ extension BehindMeTool {
             .choice(id: "behindMe.tolerance", path: ["Face matching"], keywords: ["face recognition", "face match"],
                     options: [(1.3, "Strict", ["stricter"]), (1.6, "Normal", ["default"]), (2.0, "Loose", ["looser"])],
                     get: { [unowned self] in tolerance }, set: { [unowned self] in tolerance = $0 }),
+            ToolSetting(id: "behindMe.person", path: ["Add someone you know"], keywords: ["add person", "friend"],
+                        kind: .text(get: { [unowned self] in people.map(\.name).joined(separator: ", ") },
+                                    set: { [unowned self] in addSomeone($0) }),
+                        phrases: ["learn the face of", "add person", "add someone called", "add friend"],
+                        saying: "Learning %@\u{2019}s face"),
         ]
+    }
+
+    var actions: [ToolAction] {
+        [ToolAction(id: "behindMe.learn", title: "Learn my face", phrases: ["learn my face", "learn face"]) { [unowned self] in
+            learnMyFace()
+            return "Look at the camera"
+         },
+         ToolAction(id: "behindMe.camera", title: "Show the camera view", phrases: ["show camera", "camera view", "open camera", "show camera view", "open camera view"]) { [unowned self] in
+            showCameraWindow()
+            return nil
+         },
+         ToolAction(id: "behindMe.ignore", title: "Ignore everyone in view", phrases: ["ignore everyone", "ignore everyone in view"]) { [unowned self] in
+            ignoreEveryoneInView()
+            return "Ignoring everyone in view"
+         },
+         ToolAction(id: "behindMe.unignore", title: "Stop ignoring people", phrases: ["stop ignoring", "stop ignoring everyone", "stop ignoring people"]) { [unowned self] in
+            ignoredBoxes = []
+            return "Watching everyone again"
+         },
+         ToolAction(id: "behindMe.test", title: "Try a Behind Me warning", phrases: ["test behind me", "test behind me alert", "test stranger alert"]) { [unowned self] in
+            testAlert()
+            return nil
+         }]
     }
 }

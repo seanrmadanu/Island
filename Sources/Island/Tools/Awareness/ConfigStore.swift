@@ -2,10 +2,9 @@ import AwarenessCore
 import Foundation
 
 enum ConfigStore {
-    static var directory: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Awareness", isDirectory: true)
-    }
+    /// Tests point this (and `Log.url`) at a temporary folder.
+    static var directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("Awareness", isDirectory: true)
     static var fileURL: URL { directory.appendingPathComponent("config.json") }
 
     /// Loads the config, writing the defaults first if there is no file yet.
@@ -42,7 +41,7 @@ enum ConfigStore {
 }
 
 enum Log {
-    static let url = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
+    static var url = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("Logs/Awareness.log")
     private static let queue = DispatchQueue(label: "awareness.log")
     private static let formatter: ISO8601DateFormatter = {

@@ -228,6 +228,41 @@ final class CustomTool: ObservableObject, IslandTool {
     }
 }
 
+// MARK: - Settings and buttons Island can use by name
+
+extension CustomTool {
+    var settings: [ToolSetting] {
+        (manifest?.settings ?? []).map { s in
+            let settingID = "\(id).\(s.key)"
+            switch s.type {
+            case .toggle:
+                return ToolSetting(id: settingID, path: [s.label], keywords: ["\(name) \(s.label)"],
+                                   kind: .toggle(get: { [unowned self] in values[s.key] == .bool(true) },
+                                                 set: { [unowned self] in set(s.key, .bool($0)) }))
+            case .choice:
+                return .choice(id: settingID, path: [s.label], keywords: ["\(name) \(s.label)"], ordered: false,
+                               options: (s.options ?? []).map { (SettingValue.string($0), $0) },
+                               get: { [unowned self] in values[s.key] ?? .string("") }, set: { [unowned self] in set(s.key, $0) })
+            case .text:
+                return ToolSetting(id: settingID, path: [s.label],
+                                   kind: .text(get: { [unowned self] in if case .string(let t)? = values[s.key] { t } else { "" } },
+                                               set: { [unowned self] in set(s.key, .string($0)) }),
+                                   phrases: ["\(name) \(s.label)", s.label])
+            }
+        }
+    }
+
+    var actions: [ToolAction] {
+        (manifest?.buttons ?? []).map { b in
+            ToolAction(id: "\(id).button.\(b.id)", title: b.label, phrases: ["\(name) \(b.label)", b.label]) { [unowned self] in
+                guard state == .running else { return "\(name) isn\u{2019}t running" }
+                press(b.id)
+                return b.label
+            }
+        }
+    }
+}
+
 /// One running tool program. Reads its output off the main thread and stops it if it floods Island.
 final class ToolProcess: @unchecked Sendable {
     var onLine: (@MainActor (String) -> Void)?

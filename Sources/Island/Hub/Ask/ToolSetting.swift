@@ -10,6 +10,17 @@ struct ToolSetting {
         /// One of a fixed list of options. `ordered`: they run from least to most, so "more", "bigger" or "longer"
         /// step to the next one. `get` returns the index of the current option (nil if it's none of them).
         case choice(options: [Option], ordered: Bool, get: () -> Int?, set: (Int) -> Void)
+        /// Any text. Say one of `phrases`, then the text.
+        case text(get: () -> String, set: (String) -> Void)
+    }
+
+    /// Lets a choice take any number in a range too ("focus for 52 minutes"), not only the options on its buttons.
+    struct Number {
+        let range: ClosedRange<Double>
+        let unit: NumberSetting.Unit
+        var step: Double = 5
+        let get: () -> Double
+        let set: (Double) -> Void
     }
 
     struct Option {
@@ -27,8 +38,21 @@ struct ToolSetting {
     /// Other words for it, e.g. ["knock alerts", "doorbell"].
     var keywords: [String] = []
     let kind: Kind
+    var number: Number?
+    /// Text settings: what comes right before the value ("weather in").
+    var phrases: [String] = []
+    /// Text settings: how to say it was done, when "X set to Y" doesn't fit ("Learning %@").
+    var saying: String?
 
     var title: String { path.last ?? id }
+
+    /// This setting, also taking any number in `range`.
+    func anyNumber(_ range: ClosedRange<Double>, _ unit: NumberSetting.Unit, step: Double = 5,
+                   get: @escaping () -> Double, set: @escaping (Double) -> Void) -> ToolSetting {
+        var s = self
+        s.number = Number(range: range, unit: unit, step: step, get: get, set: set)
+        return s
+    }
 
     /// A choice over values of any type: the options are matched to the current value by equality.
     static func choice<V: Equatable>(id: String, path: [String], keywords: [String] = [], ordered: Bool = true,
@@ -57,7 +81,10 @@ struct ToolSetting {
         case .choice(let options, let ordered, let get, _):
             return .init(id: id, toolID: toolID, path: path, keywords: keywords,
                          kind: .choice(options: options.map { .init(label: $0.label, aliases: $0.aliases) },
-                                       ordered: ordered, current: get()))
+                                       ordered: ordered, current: get()),
+                         number: number.map { .init(range: $0.range, unit: $0.unit, step: $0.step, current: $0.get()) })
+        case .text(let get, _):
+            return .init(id: id, toolID: toolID, path: path, keywords: keywords, kind: .text(current: get()), phrases: phrases, saying: saying)
         }
     }
 
@@ -65,12 +92,27 @@ struct ToolSetting {
     var currentLabel: String {
         switch kind {
         case .toggle(let get, _): return get() ? "On" : "Off"
-        case .choice(let options, _, let get, _): return get().map { options[$0].label } ?? ""
+        case .choice(let options, _, let get, _): return get().map { options[$0].label } ?? number.map { $0.unit.label($0.get()) } ?? ""
+        case .text(let get, _):
+            let t = get()
+            return t.count > 24 ? t.prefix(22) + "\u{2026}" : t
         }
     }
 }
 
+/// Something a tool can do from the search field, like the buttons on its page ("Learn my face", "Pause the timer").
+@MainActor
+struct ToolAction {
+    /// Unique across Island, e.g. "timer.pause".
+    let id: String
+    let title: String
+    let phrases: [String]
+    /// Does it, and says what happened ("Timer paused"), or nil when that's plain to see.
+    let run: () -> String?
+}
+
 extension IslandTool {
+    var actions: [ToolAction] { [] }
     /// Most tools don't list any settings yet; they can still be opened and switched on or off by name.
     var settings: [ToolSetting] { [] }
     /// Other names for the tool when typed in the search field, e.g. ["pomodoro"] for the Timer.

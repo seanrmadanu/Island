@@ -17,6 +17,8 @@ struct CommandCatalog: Equatable {
             case toggle(current: Bool)
             /// `current` is the index of the option in use (nil: none of them).
             case choice(options: [Option], ordered: Bool, current: Int?)
+            /// Any text ("listen for Sean, excuse me"); set by saying one of the setting's `phrases` and then the text.
+            case text(current: String)
         }
         struct Option: Equatable {
             let label: String
@@ -28,14 +30,31 @@ struct CommandCatalog: Equatable {
         let path: [String]
         var keywords: [String] = []
         let kind: Kind
+        /// Set when any number in a range will do, not only the options.
+        var number: NumberSetting?
+        /// Text settings: what comes right before the value, e.g. "weather in".
+        var phrases: [String] = []
+        var saying: String?
         var title: String { path.last ?? id }
+    }
+
+    /// Something a tool can do, like the buttons on its page: "Learn my face", "Next song".
+    struct Action: Equatable {
+        let id: String
+        /// The tool it belongs to, or `Breadcrumb.islandID`.
+        let toolID: String
+        let title: String
+        /// Ways to say it. All the words of one must be there, and nothing else that means anything.
+        let phrases: [String]
     }
 
     var tools: [Tool]
     var settings: [Setting]
+    var actions: [Action] = []
 
     func tool(_ id: String) -> Tool? { tools.first { $0.id == id } }
     func setting(_ id: String) -> Setting? { settings.first { $0.id == id } }
+    func action(_ id: String) -> Action? { actions.first { $0.id == id } }
 
     /// Where the setting lives: "Island › Awareness › Knocks & doorbells › Sensitivity".
     func breadcrumb(for setting: Setting) -> [String] {
@@ -62,6 +81,24 @@ struct CommandCatalog: Equatable {
             }
             let label = options[index].label
             return ("Set \(s.title) to \(label)", "\(s.title) set to \(label)", breadcrumb(for: s))
+        case .setNumber(let id, let value):
+            guard let s = setting(id), let number = s.number else { return nil }
+            let label = number.unit.label(value)
+            return ("Set \(s.title) to \(label)", "\(s.title) set to \(label)", breadcrumb(for: s))
+        case .setText(let id, let text):
+            guard let s = setting(id) else { return nil }
+            let short = text.count > 40 ? text.prefix(38) + "\u{2026}" : text[...]
+            if let said = s.saying?.replacingOccurrences(of: "%@", with: short) { return (said, said, breadcrumb(for: s)) }
+            return ("Set \(s.title) to \u{201C}\(short)\u{201D}", "\(s.title) set to \u{201C}\(short)\u{201D}", breadcrumb(for: s))
+        case .runAction(let id):
+            guard let a = action(id) else { return nil }
+            return (a.title, a.title, [Breadcrumb.root] + (tool(a.toolID).map { [$0.name] } ?? []))
+        case .startTimer(let seconds):
+            let label = SpokenTime.label(seconds)
+            return ("Start a \(label) timer", "\(label) timer started", [Breadcrumb.root, tool("timer")?.name ?? "Timer"])
+        case .addToTimer(let seconds):
+            let label = SpokenTime.label(seconds)
+            return ("Add \(label) to the timer", "\(label) added to the timer", [Breadcrumb.root, tool("timer")?.name ?? "Timer"])
         }
     }
 }
@@ -76,6 +113,39 @@ enum IslandCommand: Hashable {
     case setToggle(String, Bool)
     /// Pick option `index` of a choice setting, by setting id.
     case setChoice(String, Int)
+    /// Set a setting to a number that isn't one of its options, by setting id, in the setting's own unit.
+    case setNumber(String, Double)
+    case setText(String, String)
+    /// Do something, like pressing a button on a tool's page, by action id.
+    case runAction(String)
+    /// Seconds.
+    case startTimer(TimeInterval)
+    case addToTimer(TimeInterval)
+}
+
+/// A setting that takes any number in a range.
+struct NumberSetting: Equatable {
+    enum Unit: Equatable {
+        case minutes, seconds, percent, points, rounds, feet, metres
+
+        func label(_ v: Double) -> String {
+            let n = v == v.rounded() ? "\(Int(v))" : String(format: "%.1f", v)
+            switch self {
+            case .minutes: return SpokenTime.label(v * 60)
+            case .seconds: return v == v.rounded() ? SpokenTime.label(v) : n + " s"
+            case .percent: return n + "%"
+            case .points: return n + " pt"
+            case .rounds: return n + (v == 1 ? " round" : " rounds")
+            case .feet: return n + " ft"
+            case .metres: return n + " m"
+            }
+        }
+    }
+    let range: ClosedRange<Double>
+    let unit: Unit
+    /// How far "more" or "less" moves it when it isn't on one of the options.
+    let step: Double
+    let current: Double
 }
 
 enum CommandParse: Equatable {
@@ -195,7 +265,9 @@ struct CommandParser {
         let numbers = tokens.enumerated().filter { !toolPositions.contains($0.offset) }.compactMap { Self.number($0.element) }
 
         var out: [Candidate] = []
+        let time = SpokenTime.find(in: SpokenTime.tokens(text))?.seconds
         for setting in catalog.settings {
+            if case .text = setting.kind { continue }   // see `textCommand`
             let toolWords = Set(catalog.tool(setting.toolID).map { Self.stems($0.name) } ?? [])
             let phrases = (setting.path + setting.keywords).map {
                 Self.stems($0).filter { !Self.stopWords.contains($0) && !toolWords.contains($0) }
@@ -234,16 +306,31 @@ struct CommandParser {
                     if title.count >= 2, Set(title).isSubset(of: matched), !openFirst { command = .setToggle(setting.id, true) }
                 }
             case .choice(let options, let ordered, let current):
-                if let pick = Self.option(options, tokens: tokens, numbers: numbers) {
+                let value = setting.number.flatMap { Self.value(for: $0, time: time, numbers: numbers) }
+                if let value, let number = setting.number,
+                   Self.option(options, tokens: tokens, numbers: []) == nil {
+                    // Any number in range, as the matching option if there is one. Out of range: no command.
+                    if let i = options.firstIndex(where: { Self.leadingNumber($0.label) == value }) {
+                        command = .setChoice(setting.id, i)
+                    } else if number.range.contains(value) {
+                        command = .setNumber(setting.id, value)
+                    }
+                    if command != nil { score += 2 }
+                } else if let pick = Self.option(options, tokens: tokens, numbers: setting.number == nil ? numbers : []) {
                     command = .setChoice(setting.id, pick)
                     score += 2
                 } else if ordered, let current, !restSet.isDisjoint(with: Self.upWords) {
                     command = .setChoice(setting.id, min(current + 1, options.count - 1))
                 } else if ordered, let current, !restSet.isDisjoint(with: Self.downWords) {
                     command = .setChoice(setting.id, max(current - 1, 0))
+                } else if ordered, let n = setting.number, !restSet.isDisjoint(with: Self.upWords) {
+                    command = .setNumber(setting.id, min(n.current + n.step, n.range.upperBound))
+                } else if ordered, let n = setting.number, !restSet.isDisjoint(with: Self.downWords) {
+                    command = .setNumber(setting.id, max(n.current - n.step, n.range.lowerBound))
                 } else if off, let none = options.firstIndex(where: { Self.noneLabels.contains($0.label.lowercased()) }) {
                     command = .setChoice(setting.id, none)
                 }
+            case .text: break
             }
             out.append(Candidate(setting: setting, score: score, command: command))
         }
@@ -269,11 +356,96 @@ struct CommandParser {
         return nil
     }
 
+    /// The number an option's label starts with ("50 min" → 50).
+    static func leadingNumber(_ label: String) -> Double? { words(label).first.flatMap(number) }
+
+    /// The number the text gives for a setting, in the setting's unit.
+    private static func value(for n: NumberSetting, time: TimeInterval?, numbers: [Double]) -> Double? {
+        switch n.unit {
+        case .minutes: return time.map { $0 / 60 } ?? numbers.first
+        case .seconds: return time ?? numbers.first
+        // "5 m" reads as five minutes, but here it's metres.
+        case .metres, .feet: return numbers.first
+        case .percent, .points, .rounds: return time == nil ? numbers.first : nil
+        }
+    }
+
+    // MARK: Timers, text and actions
+
+    private static let negations = Set(["dont", "not", "never"].map(stem))
+    private static let timerWords: Set<String> = ["timer", "countdown"]
+    private static let startWords = Set(["start", "run", "begin", "new", "create", "another", "give", "remind", "count"].map(stem))
+    private static let addWords = Set(["add", "extend", "more", "extra", "plus"].map(stem))
+
+    /// "set a timer for 23 mins", "timer 23", "remind me in 7 minutes", "add 5 minutes to the timer".
+    private func timerCommand(_ text: String) -> IslandCommand? {
+        guard catalog.tool("timer") != nil else { return nil }
+        let tokens = SpokenTime.tokens(text)
+        var found = SpokenTime.find(in: tokens)
+        if found == nil {
+            // "timer 23": a number with no unit is minutes.
+            guard let i = tokens.indices.first(where: { SpokenTime.number(tokens, at: $0) != nil }),
+                  let n = SpokenTime.number(tokens, at: i) else { return nil }
+            found = (n.value * 60, i..<n.next)
+        }
+        guard let (seconds, range) = found, (1...24 * 3600).contains(seconds) else { return nil }
+        let rest = Set(tokens.enumerated().filter { !range.contains($0.offset) }.map { Self.stem($0.element) })
+        guard rest.isDisjoint(with: Self.negations) else { return nil }
+        // Anything else that means something ("focus timer 40") is about a setting.
+        guard rest.subtracting(Self.stopWords).subtracting(Self.timerWords).subtracting(Self.startWords)
+            .subtracting(Self.addWords).isEmpty else { return nil }
+        let timer = !rest.isDisjoint(with: Self.timerWords)
+        if timer, !rest.isDisjoint(with: Self.addWords) { return .addToTimer(seconds) }
+        return timer || rest.contains("remind") ? .startTimer(seconds) : nil
+    }
+
+    /// "weather in Tokyo", "set prompter script to Hello everyone": one of a text setting's phrases, then the text as typed.
+    private func textCommand(_ text: String) -> IslandCommand? {
+        var best: (length: Int, command: IslandCommand)?
+        for s in catalog.settings {
+            guard case .text = s.kind else { continue }
+            for phrase in s.phrases where phrase.count > (best?.length ?? 0) {
+                let p = NSRegularExpression.escapedPattern(for: phrase).replacingOccurrences(of: " ", with: "\\s+")
+                let pattern = "^\\s*(?:please\\s+)?(?:(?:set|change|make)\\s+)?(?:(?:the|my)\\s+)?\(p)(?:\\s+(?:to|is|as)\\b|\\s*[:=])?\\s+(\\S.*?)\\s*$"
+                guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive, .dotMatchesLineSeparators]),
+                      let m = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+                      let r = Range(m.range(at: 1), in: text) else { continue }
+                best = (phrase.count, .setText(s.id, String(text[r])))
+            }
+        }
+        return best?.command
+    }
+
+    /// "next song", "pause the timer", "learn my face": every word of one of an action's phrases, and nothing else
+    /// that means anything.
+    private func actionCommand(_ tokens: [String]) -> IslandCommand? {
+        let said = Set(tokens)
+        guard said.isDisjoint(with: Self.negations) else { return nil }
+        var best: (length: Int, id: String)?
+        for action in catalog.actions {
+            for phrase in action.phrases {
+                let words = Set(Self.stems(phrase))
+                guard !words.isEmpty, words.isSubset(of: said), words.count > (best?.length ?? 0),
+                      said.subtracting(words).subtracting(Self.stopWords).isEmpty,
+                      // "turn off" is never a way to say one of these, unless its phrase has those words.
+                      said.subtracting(words).isDisjoint(with: Self.switchWords) else { continue }
+                best = (words.count, action.id)
+            }
+        }
+        return best.map { .runAction($0.id) }
+    }
+    private static let switchWords = Set(["off", "on", "disable", "enable", "without", "no"].map(stem))
+
     // MARK: Parsing
 
     func parse(_ text: String) -> CommandParse {
         let tokens = Self.stems(text)
         guard !tokens.isEmpty else { return .none }
+        if let c = textCommand(text) ?? timerCommand(text) ?? actionCommand(tokens) { return .command(c) }
+        // "don't stop the timer": nothing to do, and certainly not the opposite.
+        if tokens.contains(where: { $0 == "dont" || $0 == "not" || $0 == "never" }), tokens.contains(where: Self.stopping.contains) {
+            return .none
+        }
         let all = candidates(text)
         let decided = all.filter { $0.command != nil }
 
@@ -298,7 +470,16 @@ struct CommandParser {
         return .none
     }
 
+    private static let stopping = Set(["stop", "pause", "disable", "cancel", "quit", "kill", "mute"].map(stem))
+
     // MARK: Searching (the list while typing)
+
+    /// Actions whose title or phrases cover everything typed. Nothing typed: none (they're buttons, not a list to browse).
+    func searchActions(_ text: String) -> [CommandCatalog.Action] {
+        let q = Self.searchWords(text)
+        if q.isEmpty { return [] }
+        return catalog.actions.filter { a in ([a.title] + a.phrases).contains { Self.covers(q, Self.words($0)) } }
+    }
 
     /// The typed words that say what to look for, without filler or on/off/open.
     static func searchWords(_ text: String) -> [String] {

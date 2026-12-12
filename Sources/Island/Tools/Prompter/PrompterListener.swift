@@ -7,95 +7,155 @@ import os
 /// SFSpeechRecognizer, restarted every 50 s (it stops itself after about a minute).
 final class PrompterListener: @unchecked Sendable {
     var onWords: (@MainActor ([String]) -> Void)?
-    var onProblem: (@MainActor (String) -> Void)?
+    /// What's wrong with the microphone or speech recognition, or nil once it's listening. It keeps trying either way.
+    var onProblem: (@MainActor (String?) -> Void)?
 
-    private let engine = AVAudioEngine()
     private let log = Logger(subsystem: "local.island.hub", category: "prompter")
-    private var running = false
+    /// Opening a microphone can take seconds, so it's done here rather than on the main thread.
+    private let openQueue = DispatchQueue(label: "prompter.open", qos: .userInitiated)
     private let lock = NSLock()
     /// Where audio goes: the analyzer (new) or a recognition request (old).
     private var sink: ((AVAudioPCMBuffer) -> Void)?
+
+    // Main thread only.
+    private var capture: AudioCapture?
     private var analyzer: AnyObject?
     private var fallback: Fallback?
+    private var opening = 0
+    /// Words from before the microphone was last reopened, so the count only grows.
+    private var earlier: [String] = []
+    private var heard: [String] = []
+    private var keepAlive: KeepAlive?
+
+    /// For testing: ISLAND_PROMPTER_AUDIO=<file> plays a recording in, in real time, instead of the microphone.
+    private static let testFile = ProcessInfo.processInfo.environment["ISLAND_PROMPTER_AUDIO"]
+
+    enum Problem: LocalizedError {
+        case micAccess, speechAccess, noMicrophone, noRecognizer
+        var errorDescription: String? {
+            switch self {
+            case .micAccess: "Allow Island in System Settings \u{203A} Privacy & Security \u{203A} Microphone"
+            case .speechAccess: "Allow Island in System Settings \u{203A} Privacy & Security \u{203A} Speech Recognition"
+            case .noMicrophone: "No microphone found"
+            case .noRecognizer: "Speech recognition isn\u{2019}t available. Turn on Dictation in System Settings \u{203A} Keyboard."
+            }
+        }
+    }
 
     /// Asks for the microphone and speech recognition (once), then starts listening.
+    @MainActor
     func start() {
-        SFSpeechRecognizer.requestAuthorization { status in
-            AVCaptureDevice.requestAccess(for: .audio) { mic in
-                Task { @MainActor in
-                    guard status == .authorized else {
-                        self.onProblem?("Allow Island in System Settings \u{203A} Privacy & Security \u{203A} Speech Recognition")
-                        return
-                    }
-                    guard mic else {
-                        self.onProblem?("Allow Island in System Settings \u{203A} Privacy & Security \u{203A} Microphone")
-                        return
-                    }
-                    await self.begin()
-                }
+        let keep = KeepAlive(silentMessage: "No sound is coming from the microphone. Still trying\u{2026}",
+                             open: { [weak self] done in self?.open(done) },
+                             lastSign: { [weak self] in Self.testFile == nil ? self?.capture?.lastBuffer : Date() })
+        keep.onState = { [weak self] state in
+            switch state {
+            case .working: self?.onProblem?(nil)
+            case .failing(let why): self?.onProblem?(why)
+            case .starting, .stopped: break
+            }
+        }
+        keepAlive = keep
+        SFSpeechRecognizer.requestAuthorization { _ in
+            AVCaptureDevice.requestAccess(for: .audio) { _ in
+                // Nil if it was stopped meanwhile.
+                Task { @MainActor in self.keepAlive?.start() }
             }
         }
     }
 
     @MainActor
-    private func begin() async {
-        running = true
-        // For testing: ISLAND_PROMPTER_AUDIO=<file> plays a recording in, in real time, instead of the microphone.
-        let testFile = ProcessInfo.processInfo.environment["ISLAND_PROMPTER_AUDIO"].flatMap { try? AVAudioFile(forReading: URL(fileURLWithPath: $0)) }
-        let format = testFile?.processingFormat ?? engine.inputNode.outputFormat(forBus: 0)
-        guard format.sampleRate > 0 else { onProblem?("No microphone found"); return }
+    func stop() {
+        keepAlive?.stop()
+        keepAlive = nil
+        close()
+    }
 
-        var started = false
+    @MainActor
+    private func close() {
+        opening += 1
+        earlier = heard
+        setSink { _ in }
+        if let old = capture { openQueue.async { old.stop() } }
+        capture = nil
+        fallback?.stop(); fallback = nil
+        if #available(macOS 26, *), let a = analyzer as? PrompterAnalyzer { Task { await a.stop() } }
+        analyzer = nil
+    }
+
+    @MainActor
+    private func open(_ done: @escaping (Error?) -> Void) {
+        close()
+        let mine = opening
+        guard SFSpeechRecognizer.authorizationStatus() == .authorized else { return done(Problem.speechAccess) }
+        if let path = Self.testFile, let file = try? AVAudioFile(forReading: URL(fileURLWithPath: path)) {
+            Task { @MainActor in
+                let error = await self.recognize(sampleRate: file.processingFormat.sampleRate, opening: mine)
+                if error == nil { self.feed(file, opening: mine) }
+                done(error)
+            }
+            return
+        }
+        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { return done(Problem.micAccess) }
+        openQueue.async {
+            let capture = AudioCapture()
+            let result = Result {
+                guard let device = AudioDevices.choose(preferred: "") else { throw Problem.noMicrophone }
+                capture.onSpeechBuffer = { [weak self] buffer, _ in self?.send(buffer) }
+                try capture.start(device: device)
+            }
+            Task { @MainActor in
+                guard mine == self.opening else { self.openQueue.async { capture.stop() }; return }
+                if case .failure(let error) = result { capture.stop(); return done(error) }
+                self.capture = capture
+                let error = await self.recognize(sampleRate: capture.sampleRate, opening: mine)
+                done(error)
+            }
+        }
+    }
+
+    /// Starts a recognizer for audio at `sampleRate`.
+    @MainActor
+    private func recognize(sampleRate: Double, opening mine: Int) async -> Error? {
         if #available(macOS 26, *) {
-            let a = PrompterAnalyzer(sampleRate: format.sampleRate) { [weak self] words in
-                Task { @MainActor in self?.onWords?(words) }
+            let a = PrompterAnalyzer(sampleRate: sampleRate) { [weak self] words in
+                Task { @MainActor in self?.took(words, opening: mine) }
             }
             do {
                 try await a.start()
+                guard mine == opening else { await a.stop(); return nil }
                 analyzer = a
                 setSink { a.append($0) }
-                started = true
                 log.notice("listening with SpeechAnalyzer")
+                return nil
             } catch {
                 log.notice("SpeechAnalyzer unavailable: \(error.localizedDescription, privacy: .public)")
             }
         }
-        if !started {
-            guard let f = Fallback(onWords: { [weak self] words in Task { @MainActor in self?.onWords?(words) } }) else {
-                onProblem?("Speech recognition isn\u{2019}t available. Turn on Dictation in System Settings \u{203A} Keyboard.")
-                return
-            }
-            fallback = f
-            f.start()
-            setSink { f.append($0) }
-            log.notice("listening with SFSpeechRecognizer")
-        }
-        guard running else { await end(); return }
+        guard mine == opening else { return nil }
+        guard let f = Fallback(onWords: { [weak self] words in Task { @MainActor in self?.took(words, opening: mine) } })
+        else { return Problem.noRecognizer }
+        fallback = f
+        f.start()
+        setSink { f.append($0) }
+        log.notice("listening with SFSpeechRecognizer")
+        return nil
+    }
 
-        if let testFile {
-            feed(testFile)
-            return
-        }
-        let input = engine.inputNode
-        input.removeTap(onBus: 0)
-        input.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self] buffer, _ in
-            self?.send(buffer)
-        }
-        do {
-            engine.prepare()
-            try engine.start()
-        } catch {
-            onProblem?("Couldn\u{2019}t start the microphone: \(error.localizedDescription)")
-        }
+    @MainActor
+    private func took(_ words: [String], opening mine: Int) {
+        guard mine == opening else { return }
+        heard = earlier + words
+        onWords?(heard)
     }
 
     private func setSink(_ s: @escaping (AVAudioPCMBuffer) -> Void) { lock.lock(); sink = s; lock.unlock() }
     private func send(_ buffer: AVAudioPCMBuffer) { lock.lock(); let s = sink; lock.unlock(); s?(buffer) }
 
-    private func feed(_ file: AVAudioFile) {
+    private func feed(_ file: AVAudioFile, opening mine: Int) {
         let chunk = AVAudioFrameCount(file.processingFormat.sampleRate / 10)
         DispatchQueue.global().async { [weak self] in
-            while let self, self.running {
+            while let self, DispatchQueue.main.sync(execute: { self.opening == mine }) {
                 guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: chunk),
                       (try? file.read(into: buffer, frameCount: chunk)) != nil, buffer.frameLength > 0 else { break }
                 self.send(buffer)
@@ -103,22 +163,6 @@ final class PrompterListener: @unchecked Sendable {
             }
             self?.log.notice("test audio finished")
         }
-    }
-
-    @MainActor
-    func stop() {
-        running = false
-        Task { await end() }
-    }
-
-    @MainActor
-    private func end() async {
-        setSink { _ in }
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
-        fallback?.stop(); fallback = nil
-        if #available(macOS 26, *), let a = analyzer as? PrompterAnalyzer { await a.stop() }
-        analyzer = nil
     }
 
     // MARK: - SFSpeechRecognizer (before macOS 26)

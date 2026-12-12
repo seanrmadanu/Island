@@ -19,15 +19,20 @@ final class SyncTypeTool: IslandTool {
     private weak var hub: IslandHub?
     private var monitors: [Any] = []
     private var chord = ChordDetector()
-    private var session: SyncTypeSession?
+    fileprivate var session: SyncTypeSession?
+    /// Whether Island has Accessibility access. Without it macOS never sends the hotkey.
+    private let trusted: () -> Bool
+    private var trustTimer: Timer?
 
-    init() {
+    init(trusted: @escaping () -> Bool = AXIsProcessTrusted) {
+        self.trusted = trusted
         isOn = UserDefaults.standard.object(forKey: preferenceKey) as? Bool ?? true
     }
 
     var statusLine: String {
         if session != nil { return "Typing in \(session?.count ?? 0) fields" }
-        return isOn ? "Right ⌘ + right ⇧, double-tap left ⌘" : "Off"
+        guard isOn else { return "Off" }
+        return trusted() ? "Right ⌘ + right ⇧, double-tap left ⌘" : "Needs Accessibility access"
     }
 
     func start(hub: IslandHub) {
@@ -46,9 +51,27 @@ final class SyncTypeTool: IslandTool {
         if let local = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged, handler: { handler($0); return $0 }) {
             monitors.append(local)
         }
+        if !trusted() { waitForTrust() }
+    }
+
+    /// A hotkey set up before Accessibility was allowed stays deaf, so set it up again once it is.
+    private func waitForTrust() {
+        trustTimer?.invalidate()
+        let timer = Timer(timeInterval: 3, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.trusted(), let hub = self.hub else { return }
+                self.stop()
+                self.start(hub: hub)
+                hub.objectWillChange.send()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        trustTimer = timer
     }
 
     func stop() {
+        trustTimer?.invalidate()
+        trustTimer = nil
         monitors.forEach(NSEvent.removeMonitor)
         monitors.removeAll()
         session?.end()
@@ -68,7 +91,7 @@ final class SyncTypeTool: IslandTool {
             session.end()
             return
         }
-        guard AXIsProcessTrusted() else {
+        guard trusted() else {
             hub?.showAlert(IslandAlert(symbol: "exclamationmark.triangle.fill", tint: .orange, title: "syncType",
                                        subtitle: "Island needs Accessibility access", seconds: 4))
             return
@@ -103,4 +126,11 @@ final class SyncTypeTool: IslandTool {
 
 extension SyncTypeTool {
     var aliases: [String] { ["sync type"] }
+
+    var actions: [ToolAction] {
+        [ToolAction(id: "syncType.now", title: "Type in several fields now", phrases: ["sync type now", "synctype now", "type in several fields"]) { [unowned self] in
+            if session == nil { toggleSession() }
+            return nil
+        }]
+    }
 }

@@ -46,15 +46,29 @@ final class AudioSyncTool: ObservableObject, IslandTool {
     private weak var hub: IslandHub?
     private let tap = SystemAudioTap()
     private var server: StreamServer?
+    /// Starts streaming again after it fails or stops, for as long as Audio Sync is on.
+    private lazy var keepAlive: KeepAlive = {
+        let k = KeepAlive(silentMessage: "Lost the Mac\u{2019}s audio. Trying again\u{2026}",
+                          open: { [weak self] done in self?.begin(done) },
+                          // Silence is fine here (nothing playing); only a stopped capture counts as dead.
+                          lastSign: { [weak self] in self?.streaming == true ? Date() : nil })
+        k.onState = { [weak self] state in
+            guard let self, case .failing(let why) = state else { return }
+            self.status = why
+            self.publish()
+        }
+        return k
+    }()
 
     init() {
         on = UserDefaults.standard.bool(forKey: Self.onKey)
         // Switching the Mac's speakers or headphones rebuilds the capture; if that fails, say so.
         tap.onFailure = { [weak self] error in
             Task { @MainActor in
-                guard let self else { return }
+                // `keepAlive` sees it's stopped and starts it again.
+                guard let self, self.on else { return }
                 self.end()
-                self.status = "Lost the Mac\u{2019}s audio: \(error.localizedDescription)"
+                self.status = "Lost the Mac\u{2019}s audio (\(error.localizedDescription)). Trying again\u{2026}"
                 self.publish()
             }
         }
@@ -73,23 +87,26 @@ final class AudioSyncTool: ObservableObject, IslandTool {
         guard value != on else { return }
         on = value
         UserDefaults.standard.set(value, forKey: Self.onKey)
-        value ? begin() : end()
+        if value { keepAlive.start() } else { keepAlive.stop(); end() }
         hub?.notify(toolID: id, text: value ? "Audio Sync started" : "Audio Sync stopped")
     }
 
     func start(hub: IslandHub) {
         self.hub = hub
-        if on { begin() }
+        if on { keepAlive.start() }
     }
 
-    func stop() { end() }
+    func stop() {
+        keepAlive.stop()
+        end()
+    }
 
     func makeSettingsView() -> AnyView { AnyView(AudioSyncSettingsView(tool: self)) }
 
     // MARK: Streaming (as the original SenderModel)
 
-    private func begin() {
-        guard !streaming else { return }
+    private func begin(_ done: (Error?) -> Void) {
+        guard !streaming else { return done(nil) }
         let server = StreamServer()
         server.gain = Float(gain)
         let approved = self.approved
@@ -108,11 +125,12 @@ final class AudioSyncTool: ObservableObject, IslandTool {
             self.server = server
             streaming = true
             status = "Streaming"
+            publish()
+            done(nil)
         } catch {
             server.stop()
-            status = error.localizedDescription
+            done(error)
         }
-        publish()
     }
 
     /// Lets a device hear this Mac (or stops it). It takes effect at the device's next hello, within a second.
@@ -204,6 +222,19 @@ extension AudioSyncTool {
     var settings: [ToolSetting] {
         [.choice(id: "audioSync.gain", path: ["Volume sent"], keywords: ["stream volume", "loudness"],
                  options: [(0.25, "25%", []), (0.5, "50%", ["half"]), (0.75, "75%", []), (1.0, "100%", ["full"])],
-                 get: { [unowned self] in gain }, set: { [unowned self] in gain = $0 })]
+                 get: { [unowned self] in gain }, set: { [unowned self] in gain = $0 })
+            .anyNumber(0...100, .percent, step: 10, get: { [unowned self] in gain * 100 }, set: { [unowned self] in gain = $0 / 100 })]
+    }
+
+    /// Letting a device listen, or not any more, while it's asking or listening.
+    var actions: [ToolAction] {
+        listeners.map { l in
+            ToolAction(id: "audioSync.\(l.deviceID)", title: l.approved ? "Stop \(l.name) listening" : "Let \(l.name) listen",
+                       phrases: l.approved ? ["remove \(l.name)", "stop \(l.name) listening"]
+                           : ["allow \(l.name)", "let \(l.name) listen", "approve \(l.name)"]) { [unowned self] in
+                setApproved(l.deviceID, !l.approved)
+                return l.approved ? "\(l.name) can\u{2019}t listen any more" : "\(l.name) can listen"
+            }
+        }
     }
 }

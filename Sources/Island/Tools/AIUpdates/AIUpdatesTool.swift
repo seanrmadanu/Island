@@ -1,3 +1,4 @@
+import ApplicationServices
 import SwiftUI
 
 @MainActor
@@ -11,12 +12,18 @@ final class AIUpdatesTool: IslandTool {
     private weak var hub: IslandHub?
     private var monitor: ChatCompletionMonitor?
     private(set) var isOn: Bool
+    /// Whether Island has Accessibility access, which reading the Claude app needs (ChatGPT doesn't).
+    private let trusted: () -> Bool
 
-    init() {
+    init(trusted: @escaping () -> Bool = AXIsProcessTrusted) {
+        self.trusted = trusted
         isOn = UserDefaults.standard.object(forKey: preferenceKey) as? Bool ?? true
     }
 
-    var statusLine: String { isOn ? "Watching chats" : "Off" }
+    var statusLine: String {
+        guard isOn else { return "Off" }
+        return trusted() ? "Watching chats" : "Claude needs Accessibility access"
+    }
 
     func start(hub: IslandHub) {
         self.hub = hub

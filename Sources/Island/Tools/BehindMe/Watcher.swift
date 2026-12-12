@@ -80,6 +80,7 @@ final class Watcher: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     private let queue = DispatchQueue(label: "behindme.video", qos: .userInteractive)
     private let ciContext = CIContext()
     private var configured = false
+    private var camera: AVCaptureDevice?
 
     // Only touched on `queue`.
     private var options = WatchOptions()
@@ -102,9 +103,26 @@ final class Watcher: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     /// True when macOS's Portrait video effect is on: it blurs the background, which hides people behind you.
     var portraitBlurOn: Bool { AVCaptureDevice.isPortraitEffectEnabled }
 
+    /// When the last frame came in since the camera was started (main thread).
+    private(set) var lastFrame: Date?
+
+    /// Starts the camera, or starts it again if it stopped sending frames (another app took it, the Mac slept, or it
+    /// was unplugged: then the camera itself is picked again).
     func start() throws {
+        lastFrame = nil
+        if configured, camera?.isConnected != true {
+            session.beginConfiguration()
+            session.inputs.forEach(session.removeInput)
+            session.outputs.forEach(session.removeOutput)
+            session.commitConfiguration()
+            configured = false
+        }
         if !configured { try configure() }
-        queue.async { [session] in session.startRunning() }
+        queue.async { [session] in
+            // Stopping first matters: after an interruption the session can say it's running and send nothing.
+            if session.isRunning { session.stopRunning() }
+            session.startRunning()
+        }
         isRunning = true
     }
 
@@ -114,6 +132,7 @@ final class Watcher: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
             tracks = []
         }
         isRunning = false
+        lastFrame = nil
     }
 
     private func configure() throws {
@@ -122,6 +141,7 @@ final class Watcher: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
                                                        mediaType: .video, position: .unspecified).devices.first
         guard let device = builtIn ?? AVCaptureDevice.default(for: .video) else { throw WatcherError.noCamera }
         cameraName = device.localizedName
+        camera = device
 
         // Center Stage crops and zooms on you, which would hide the room and throw off distances.
         AVCaptureDevice.centerStageControlMode = .app
@@ -190,7 +210,10 @@ final class Watcher: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
             log.info("\(Int(self.fps)) fps, \(Int(frame.milliseconds)) ms this frame, slowest \(Int(self.slowest)) ms, \(confirmed.count) people")
             slowest = 0
         }
-        DispatchQueue.main.async { self.onFrame?(frame) }
+        DispatchQueue.main.async {
+            self.lastFrame = Date()
+            self.onFrame?(frame)
+        }
     }
 
     private struct Detection {
