@@ -275,7 +275,7 @@ struct SpotifySettings: View {
                     .font(.system(size: 12))
                     .padding(.horizontal, 8)
                     .frame(height: 24)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(.white.opacity(0.1)))
+                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(.white.opacity(0.1)))
                     .onSubmit { saveID() }
                 PillButton(title: "Save", prominent: !clientID.isEmpty) { saveID() }
             }

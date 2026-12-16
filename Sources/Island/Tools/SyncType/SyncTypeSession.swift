@@ -462,11 +462,11 @@ struct SyncTypeBox: View {
                 .onExitCommand(perform: onFinish)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 7)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.08)))
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(0.08)))
         }
         .padding(12)
         .frame(width: 420)
-        .background(RoundedRectangle(cornerRadius: 16).fill(Color.black))
+        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.black))
         .frame(width: 420, height: 150, alignment: .top)   // grows down as lines are added
         .onAppear { focused = true }
     }

@@ -1069,7 +1069,7 @@ private struct GifTile: View {
                 .frame(width: coverW, height: coverH)
         }
         .frame(width: width, height: height)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .contentShape(Rectangle())
         .onTapGesture { gifs.preview = gif }
         .overlay(alignment: .bottomTrailing) {
@@ -1126,10 +1126,10 @@ struct GifPreview: View {
 
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 14).fill(.black.opacity(0.92))
+            RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.black.opacity(0.92))
             AnimatedGif(url: gif.url, still: gif.still)
                 .aspectRatio(max(0.3, gif.aspect), contentMode: .fit)
-                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .padding(10)
         }
         .contentShape(Rectangle())
@@ -1258,7 +1258,7 @@ private struct SongGifsSettings: View {
                     .font(.system(size: 12))
                     .padding(.horizontal, 8)
                     .frame(height: 24)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(.white.opacity(0.1)))
+                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(.white.opacity(0.1)))
                     .focused($editing)
                     .onSubmit { save() }
                 PillButton(title: "Save", prominent: !key.isEmpty) { save() }
@@ -1272,7 +1272,7 @@ private struct SongGifsSettings: View {
                     .font(.system(size: 12))
                     .padding(.horizontal, 8)
                     .frame(height: 24)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(.white.opacity(0.1)))
+                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(.white.opacity(0.1)))
                     .focused($editingKlipy)
                     .onSubmit { saveKlipy() }
                 PillButton(title: "Save", prominent: !klipyKey.isEmpty) { saveKlipy() }
@@ -1295,7 +1295,7 @@ private struct SongGifsSettings: View {
                     .font(.system(size: 12))
                     .padding(.horizontal, 8)
                     .frame(height: 24)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(.white.opacity(0.1)))
+                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(.white.opacity(0.1)))
                     .focused($editingAI)
                     .onSubmit { saveAI() }
                 PillButton(title: "Save", prominent: !aiKey.isEmpty) { saveAI() }
@@ -1429,6 +1429,7 @@ extension SongGifs {
     var settings: [ToolSetting] {
         [.choice(id: "songGifs.rotation", path: ["New GIFs every"], keywords: ["rotation", "rotate"],
                  options: SongGifs.rotationChoices.map { ($0, "\(Int($0)) s") },
-                 get: { [unowned self] in rotationSeconds }, set: { [unowned self] in setRotationSeconds($0) })]
+                 get: { [unowned self] in rotationSeconds }, set: { [unowned self] in setRotationSeconds($0) })
+            .anyNumber(5...600, .seconds, get: { [unowned self] in rotationSeconds }, set: { [unowned self] in setRotationSeconds($0) })]
     }
 }

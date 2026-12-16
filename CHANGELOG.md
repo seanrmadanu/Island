@@ -6,6 +6,23 @@ Dates are in Pacific Time (America/Los_Angeles). The format loosely follows [Kee
 
 ---
 
+## 2026-12-15
+
+### Added
+- **To-do on Home** (in place of Active): a plain checklist. Click a task's circle (or the task) to tick it off: it gets a single line through it. Type in "Add a task" and press Return to add one; × on hover deletes. Kept between launches. Tools are still in search; the bell beside "To-do" opens the notifications.
+- **Lyrics.** Click the green equalizer bars beside the notch (music playing) and the island opens on the song's lyrics: three lines on a turning drum, the line being sung in the middle and bigger, each word turning green as it's sung. It stays open until its × is clicked. On its left, the Home music card with the artwork as a spinning CD (it stops where it is when paused). Lyrics come from LRCLIB (free, no account): word-timed when LRCLIB has word timing, otherwise line-timed with the words spread over each line. `Media/Lyrics.swift`, 4 tests.
+- **Timer picker.** The Timer page opens on a "Set timer" card: hours, minutes and seconds on three wheels (swipe over one, or click a number), Study / Break, Start and Reset. Any length up to 23:59:59. While it runs, the wheels count down and the bar fills; Pause, +1 min and Stop.
+- **Notifications page.** Home shows the three newest under the tool card; clicking them opens every notification on its own page. Back goes straight to Home.
+- **Update progress.** `scripts/island-working.sh progress 40` shows "40%" left of the line loader while an AI updates Island.
+
+### Changed
+- **Home layout.** The time and weather are two full-width cards; the weather (temperature, high/low, place, next four hours) is sized to stay inside its card. The island is never shorter than the clock column, so the weather can't slide under the time when nothing plays. "Nothing playing" is a card the size of the media column.
+- **Even borders and Apple corners.** The same 14 pt inset from the island's border on the left, right and bottom, full-height dividers, and continuous (squircle) corners on the island and every card, concentric with the island's.
+- **Search icon** (magnifying glass) instead of the four-tile grid; Back on any page goes to Home.
+
+### Fixed
+- **The island blinked out while swiping between desktops or full-screen apps.** It now sits in a Space of its own above all others (`Hub/AllSpaces.swift`, the window server's private Space calls), so it stays put during the slide.
+
 ## 2026-12-09
 
 ### Added

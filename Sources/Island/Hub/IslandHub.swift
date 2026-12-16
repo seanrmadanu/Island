@@ -25,6 +25,8 @@ protocol IslandTool: AnyObject {
     /// Settings Island can change by name from the search field ("turn off knock alerts"). Optional: the default
     /// (in ToolSetting.swift) is none.
     var settings: [ToolSetting] { get }
+    /// Things it can do from the search field ("pause the timer"). Optional: the default is none.
+    var actions: [ToolAction] { get }
     /// Other names for the tool when typed in the search field. Optional: the default is none.
     var aliases: [String] { get }
 }
@@ -92,6 +94,11 @@ final class IslandHub: ObservableObject {
         case home
         /// A tool's settings. (Browsing every tool happens in the panels under the notch, `openBrowse()`.)
         case tool(String)
+        /// Every notification, in full (opened by clicking the three under the Active card).
+        case notifications
+        /// The playing song's lyrics, opened by clicking the equalizer bars beside the notch. Stays open until its × is
+        /// clicked.
+        case lyrics
     }
 
     /// What the island is showing. Drives the size and the content.
@@ -114,6 +121,8 @@ final class IslandHub: ObservableObject {
     @Published var loginError: String?
     /// Who is working on Island right now (Claude rebuilding or testing it), from `AgentWork`. Checked every second.
     @Published private(set) var workingAgent: String?
+    /// How far along that work is (0-100), shown left of the loader, when the assistant reports it.
+    @Published private(set) var workingProgress: Int?
     @Published private(set) var countdown: IslandCountdown?
     /// The search and browse panels under the notch are open (see BrowsePanel.swift). The island stays closed meanwhile.
     @Published var browsing = false
@@ -158,6 +167,26 @@ final class IslandHub: ObservableObject {
     /// What the closed island shows beside the notch: the first source that is playing.
     var compactItem: MediaItem? { mediaItems.first { $0.isPlaying } }
 
+    /// The closed island shows the equalizer bars (music playing, no timer, nobody working on Island): they open lyrics.
+    var compactShowsBars: Bool { !expanded && alert == nil && workingAgent == nil && countdown == nil && compactItem != nil }
+
+    /// Whose lyrics show: what's playing beside the notch, else the GIF row's song.
+    var lyricsItem: MediaItem? { compactItem?.track != nil ? compactItem : gifItem }
+    let lyrics = LyricsStore()
+    /// The To-do list on Home.
+    let todos = TodoStore()
+
+    /// Opens the island on the lyrics page. It stays open until `closeLyrics()`.
+    func openLyrics() {
+        if !expanded { expand() }
+        page = .lyrics
+    }
+
+    func closeLyrics() {
+        page = .home
+        collapse()
+    }
+
     func install(tools: [IslandTool]) {
         self.tools = tools
         tools.forEach { $0.start(hub: self) }
@@ -169,6 +198,14 @@ final class IslandHub: ObservableObject {
         RunLoop.main.add(t, forMode: .common)
         agentTimer = t
         volumes.start()
+        // For checking the notifications layout: `ISLAND_DEMO_NOTES=1` fills the list with sample lines.
+        if ProcessInfo.processInfo.environment["ISLAND_DEMO_NOTES"] != nil {
+            notify(symbol: "checkmark.circle.fill", tint: .green, text: "Claude · Done · Fixed the Island layout")
+            notify(symbol: "heart.fill", tint: .pink, text: "Favourited a GIF for Dirty Cash (Money Talks)")
+            notify(symbol: "timer", tint: .orange, text: "Time\u{2019}s up · Your 25-minute timer ended")
+            notify(symbol: "ear", tint: .blue, text: "Awareness heard \u{201C}Sean\u{201D} · Someone may be calling you from the next room")
+            notify(symbol: "checkmark.circle.fill", tint: .green, text: "Claude · Done · Lyrics view")
+        }
         // Keep checking what's playing (slowly) while closed, for the artwork beside the notch.
         nowPlaying.setActive(false)
         // The GIF row changes the island's size, so redraw when its settings change.
@@ -336,6 +373,8 @@ final class IslandHub: ObservableObject {
         }
         let now = AgentWork.current()
         if now != workingAgent { workingAgent = now }
+        let progress = now == nil ? nil : AgentWork.progress()
+        if progress != workingProgress { workingProgress = progress }
         // Back after an update, and nobody is working on Island any more: it's ready.
         if now == nil, Date().timeIntervalSince(launchedAt) > 1,
            let made = (try? fm.attributesOfItem(atPath: AgentWork.updatedFlag.path))?[.modificationDate] as? Date,

@@ -22,21 +22,33 @@ final class AwarenessTool: ObservableObject, IslandTool {
     @Published private(set) var canCalibrate = false
 
     private weak var hub: IslandHub?
-    private var capture: AudioCapture?
-    private var speech: SpeechListener?
-    private var knocks: KnockDetector?
-    private var estimator: DirectionEstimator?
-    private var micChannels: [Int] = []
+    private var session: ListeningSession?
+    /// Opens and closes the microphone, one at a time, away from the main thread.
+    private let openQueue = DispatchQueue(label: "awareness.open", qos: .userInitiated)
+    /// Goes up with every open or stop, so a session that finishes opening too late is closed instead of used.
+    private var opening = 0
+    /// Keeps the microphone going: opens it again whenever it stops delivering, for as long as Awareness is on.
+    private lazy var keepAlive: KeepAlive = {
+        let k = KeepAlive(silentMessage: "No sound is coming from the microphone. Still trying; you can pick another one in Awareness settings.",
+                          open: { [weak self] done in self?.open(done) },
+                          lastSign: { [weak self] in self?.session?.capture.lastBuffer })
+        k.onState = { [weak self] in self?.listeningChanged($0) }
+        return k
+    }()
+    private var heardAudio = false
+    /// The Prompter has the recognizer (see `lendSpeech`).
+    private var lent = false
+    private var wakeObserver: NSObjectProtocol?
     private let dspQueue = DispatchQueue(label: "awareness.dsp", qos: .userInitiated)
     private var lastAlert = Date.distantPast
     /// Last alert per word ("name", "hi", "yo", ...), so a quick "hi ... hello" still alerts twice.
     private var lastAlertByWord: [String: Date] = [:]
     private var calibrating = false
-    private var startedAt = Date()
 
     var statusLine: String {
         if paused { return "Paused" }
-        return statusOK ? "Listening" : "Needs attention"
+        guard statusOK else { return "Needs attention" }
+        return keepAlive.state == .working ? "Listening" : lent ? "Paused for Prompter" : "Starting\u{2026}"
     }
 
     func start(hub: IslandHub) {
@@ -49,12 +61,18 @@ final class AwarenessTool: ObservableObject, IslandTool {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.testAlert() }
             return
         }
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.keepAlive.retryNow() }
+            }
         // Switched off: don't touch the microphone until it's switched back on.
         guard !paused else { setStatus("Paused", ok: true); return }
         requestPermissionsThenStart()
     }
 
     func stop() {
+        if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
+        wakeObserver = nil
         stopListening()
     }
 
@@ -64,155 +82,98 @@ final class AwarenessTool: ObservableObject, IslandTool {
 
     // MARK: - Permissions and lifecycle
 
+    /// Asks for the microphone and speech recognition the first time, then starts. If either is off, opening says so
+    /// and keeps checking, so allowing it later in System Settings is enough.
     private func requestPermissionsThenStart() {
-        AVCaptureDevice.requestAccess(for: .audio) { micGranted in
-            DispatchQueue.main.async {
-                guard micGranted else {
-                    self.setStatus("Microphone access is off. Allow Island in System Settings > Privacy & Security > Microphone.", ok: false)
-                    return
-                }
-                SpeechListener.requestAuthorization { speechGranted in
-                    guard speechGranted else {
-                        self.setStatus("Speech recognition is off. Allow Island in System Settings > Privacy & Security > Speech Recognition.", ok: false)
-                        return
-                    }
-                    self.startListening()
-                }
-            }
+        AVCaptureDevice.requestAccess(for: .audio) { _ in
+            SpeechListener.requestAuthorization { _ in self.startListening() }
         }
     }
 
     private func startListening() {
-        stopListening()
-        inputs = AudioDevices.inputDevices()
         guard !paused else { setStatus("Paused", ok: true); return }
-
-        guard let device = AudioDevices.choose(preferred: config.inputDevice) else {
-            setStatus("No microphone found", ok: false)
-            return
-        }
-        Log.write("Inputs available: " + inputs.map { "\($0.name) (\($0.channels) ch)" }.joined(separator: ", "))
-
-        let capture = AudioCapture()
-        startedAt = Date()
-        capture.onConfigurationChange = { [weak self] in
-            DispatchQueue.main.async {
-                // Starting an engine can itself post a change; only react to later ones (unplugging etc.).
-                guard let self, Date().timeIntervalSince(self.startedAt) > 2 else { return }
-                Log.write("Audio configuration changed; restarting")
-                self.startListening()
-            }
-        }
-        do {
-            try capture.start(device: device)
-        } catch {
-            setStatus("Could not open \(device.name): \(error.localizedDescription)", ok: false)
-            return
-        }
-        let channels = capture.channelCount
-
-        // Mic layout: config first, then a device preset. Built-in mics give one channel: no direction.
-        let preset = MicArrayPreset.preset(deviceName: device.name, channelCount: channels)
-        var positions = config.micPositions ?? preset?.positions
-        var mics = config.micChannels ?? preset?.micChannels ?? Array(0..<channels)
-        if let p = positions, p.count != mics.count || mics.contains(where: { $0 >= channels }) {
-            Log.write("micPositions/micChannels don't match the device's \(channels) channels; direction finding off")
-            positions = nil
-        }
-        if positions == nil { mics = Array(0..<channels) }
-        micChannels = mics
-        capture.mixChannels = mics
-        capture.speechChannel = config.speechChannel ?? preset?.speechChannel
-
-        if let positions, positions.count >= 2 {
-            let est = DirectionEstimator(positions: positions, sampleRate: capture.sampleRate)
-            estimator = est
-            hasDirection = true
-            canCalibrate = !est.isCollinear
-        } else {
-            estimator = nil
-            hasDirection = false
-            canCalibrate = false
-        }
-
-        let listener: SpeechListener
-        do {
-            listener = try SpeechListener(localeID: config.locale, phrases: config.triggerPhrases,
-                                          greetings: config.greetingsEnabled ? config.greetingPhrases : [],
-                                          sampleRate: capture.sampleRate,
-                                          allowServer: config.allowServerRecognition)
-        } catch {
-            capture.stop()
-            setStatus(error.localizedDescription, ok: false)
-            return
-        }
-        listener.onHit = { [weak self] hit in
-            DispatchQueue.main.async { self?.handle(hit) }
-        }
-        listener.onStatus = { message in Log.write(message) }
-        listener.onDebug = { message in Log.write(message) }
-        var knockDetector: KnockDetector?
-        if config.knocksEnabled {
-            do {
-                let detector = try KnockDetector(sampleRate: capture.sampleRate, threshold: config.knockThreshold)
-                detector.onKnock = { [weak self] label, confidence in
-                    DispatchQueue.main.async { self?.handleKnock(label: label, confidence: confidence) }
-                }
-                Log.write("Knock detection on: " + detector.knownLabels.joined(separator: ", "))
-                knockDetector = detector
-            } catch {
-                Log.write("Knock detection unavailable: \(error.localizedDescription)")
-            }
-        }
-        capture.onSpeechBuffer = { [weak listener, weak knockDetector] buffer, frame in
-            listener?.append(buffer, startFrame: frame)
-            knockDetector?.append(buffer, startFrame: frame)
-        }
-        listener.start()
-
-        self.capture = capture
-        self.speech = listener
-        self.knocks = knockDetector
-        Log.write("Listening: \(device.name), \(channels) ch, \(Int(capture.sampleRate)) Hz")
-        setStatus("Listening on \(device.name)", ok: true)
-        watchAudio(capture, device: device.name)
-    }
-
-    /// Restarts in a row because no audio came; reset once audio flows.
-    private var silentRestarts = 0
-
-    /// Checks that the microphone really delivers audio. macOS can start the engine but refuse the tap when the
-    /// device changes while it starts ("Format mismatch ... Failed to create tap" in the system log): Awareness
-    /// then looks fine but hears nothing. No audio for 3 s, or audio that stops for 5 s, starts listening again.
-    private func watchAudio(_ capture: AudioCapture, device: String) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self, weak capture] in
-            guard let self, let capture, self.capture === capture, !self.paused else { return }
-            let last = capture.lastBuffer
-            if let last, Date().timeIntervalSince(last) < 5 {
-                self.silentRestarts = 0
-                self.watchAudio(capture, device: device)
-                return
-            }
-            self.silentRestarts += 1
-            guard self.silentRestarts <= 5 else {
-                self.setStatus("No sound is coming from \(device). Pick another microphone in Awareness settings.", ok: false)
-                return
-            }
-            Log.write("No audio from \(device) for a few seconds (\(last == nil ? "never started" : "stopped")); restarting")
-            DispatchQueue.main.asyncAfter(deadline: .now() + Double(self.silentRestarts - 1)) { [weak self] in
-                guard let self, !self.paused, self.capture === capture else { return }
-                self.startListening()
-            }
-        }
+        guard !lent else { return }   // starts again when the Prompter gives the recognizer back
+        heardAudio = false
+        keepAlive.start()
     }
 
     private func stopListening() {
-        speech?.stop()
-        knocks?.stop()
-        capture?.stop()
-        knocks = nil
-        speech = nil
-        capture = nil
+        keepAlive.stop()
+        closeSession()
+    }
+
+    private func closeSession() {
+        opening += 1
+        guard let old = session else { return }
+        session = nil
+        openQueue.async { old.close() }
+    }
+
+    /// Opens the microphone for `keepAlive`, closing the last session first.
+    private func open(_ done: @escaping (Error?) -> Void) {
+        closeSession()
+        let mine = opening, config = self.config
+        // A mic that stays broken is tried every 30 s; don't fill the log with it.
+        let quiet = { if case .failing = keepAlive.state { return true } else { return false } }()
+        openQueue.async {
+            let result = Result {
+                try ListeningSession(config: config,
+                    onHit: { [weak self] hit in DispatchQueue.main.async { self?.handle(hit) } },
+                    onKnock: { [weak self] label, confidence in
+                        DispatchQueue.main.async { self?.handleKnock(label: label, confidence: confidence) }
+                    },
+                    onDeviceChange: { [weak self] in DispatchQueue.main.async { self?.deviceChanged() } })
+            }
+            DispatchQueue.main.async {
+                switch result {
+                case .failure(let error):
+                    guard mine == self.opening else { return }
+                    self.inputs = AudioDevices.inputDevices()
+                    done(error)
+                case .success(let new):
+                    guard mine == self.opening else {
+                        self.openQueue.async { new.close() }
+                        return
+                    }
+                    self.session = new
+                    self.inputs = new.inputs
+                    self.hasDirection = new.estimator != nil
+                    self.canCalibrate = new.estimator.map { !$0.isCollinear } ?? false
+                    if !quiet {
+                        Log.write("Inputs available: " + new.inputs.map { "\($0.name) (\($0.channels) ch)" }.joined(separator: ", "))
+                        Log.write("Listening: \(new.deviceName), \(new.capture.channelCount) ch, \(Int(new.capture.sampleRate)) Hz")
+                    }
+                    done(nil)
+                }
+            }
+        }
+    }
+
+    private func deviceChanged() {
+        // Opening the mic can itself post a change; only react to later ones (unplugging and so on).
+        guard let session, Date().timeIntervalSince(session.openedAt) > 2 else { return }
+        Log.write("Audio configuration changed; restarting")
+        keepAlive.retryNow()
+    }
+
+    private func listeningChanged(_ state: KeepAlive.State) {
+        switch state {
+        case .stopped: break   // whoever stopped it says why
+        case .starting:
+            if heardAudio { Log.write("The microphone went quiet; opening it again") }
+            setStatus("Starting the microphone\u{2026}", ok: true)
+        case .working:
+            heardAudio = true
+            setStatus("Listening on \(session?.deviceName ?? "the microphone")", ok: true)
+        case .failing(let why):
+            setStatus(why, ok: false)
+            // It was working and now it can't hear: say so once, instead of looking fine while deaf.
+            if heardAudio {
+                hub?.showAlert(IslandAlert(symbol: "ear.trianglebadge.exclamationmark", tint: .yellow,
+                                           title: "Awareness can\u{2019}t hear right now", subtitle: "It keeps trying by itself", seconds: 5))
+                heardAudio = false
+            }
+        }
     }
 
     // MARK: - Detection
@@ -226,14 +187,14 @@ final class AwarenessTool: ObservableObject, IslandTool {
         }
         lastAlertByWord[key] = now
         lastAlert = now
-        if let l = hit.latency { Log.write(String(format: "Heard \"%@\" %.2f s after it was said (%@)", hit.phrase, l, speech?.engineName ?? "?")) }
+        if let l = hit.latency { Log.write(String(format: "Heard \"%@\" %.2f s after it was said (%@)", hit.phrase, l, session?.speech.engineName ?? "?")) }
 
-        guard let capture, let ring = capture.ring, let estimator else {
+        guard let session, let ring = session.capture.ring, let estimator = session.estimator else {
             present(hit: hit, estimate: nil)
             return
         }
-        let sr = capture.sampleRate
-        let mics = micChannels
+        let sr = session.capture.sampleRate
+        let mics = session.micChannels
         dspQueue.async {
             let estimate = Self.locate(hit: hit, ring: ring, sampleRate: sr, mics: mics, estimator: estimator)
             DispatchQueue.main.async { self.present(hit: hit, estimate: estimate) }
@@ -355,9 +316,10 @@ final class AwarenessTool: ObservableObject, IslandTool {
             activity = IslandActivity(id: id, symbol: "ear.trianglebadge.exclamationmark", tint: .yellow,
                                       title: "Awareness needs attention", detail: statusText, isLive: false)
         } else {
-            activity = IslandActivity(id: id, symbol: symbol, tint: tint, title: "Listening",
-                                      detail: lastHeard.map { "Last: \($0)" } ?? "Nothing heard yet",
-                                      isLive: true)
+            let working = keepAlive.state == .working
+            activity = IslandActivity(id: id, symbol: symbol, tint: tint, title: working ? "Listening" : "Awareness",
+                                      detail: working ? lastHeard.map { "Last: \($0)" } ?? "Nothing heard yet" : statusText,
+                                      isLive: working)
         }
         hub?.setActivity(activity, for: id)
     }
@@ -376,6 +338,7 @@ final class AwarenessTool: ObservableObject, IslandTool {
     /// The Prompter needs the speech recognizer to itself (macOS runs one on-device recognition per app), so
     /// Awareness stops listening while it runs and starts again after. Doesn't change the saved on/off.
     func lendSpeech(_ lend: Bool) {
+        lent = lend && !paused
         guard !paused else { return }
         if lend {
             stopListening()
@@ -531,7 +494,7 @@ struct AwarenessSettingsView: View {
                     .font(.system(size: 12))
                     .padding(.horizontal, 8)
                     .frame(height: 24)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(.white.opacity(0.1)))
+                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(.white.opacity(0.1)))
                     .focused($editingWords)
                     .onSubmit { tool.setWords(words) }
                 PillButton(title: "Save", prominent: words != tool.config.triggerPhrases.joined(separator: ", ")) {
@@ -547,7 +510,7 @@ struct AwarenessSettingsView: View {
                     .font(.system(size: 12))
                     .padding(.horizontal, 8)
                     .frame(height: 24)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(.white.opacity(0.1)))
+                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(.white.opacity(0.1)))
                     .focused($editingGreetings)
                     .onSubmit { tool.setGreetingWords(greetings) }
                     .disabled(!tool.config.greetingsEnabled)
@@ -639,17 +602,39 @@ extension AwarenessTool {
                     set: { [unowned self] in setSound($0) }),
             .choice(id: "awareness.alertSeconds", path: ["Show alert for"], keywords: ["alert length", "alert duration"],
                     options: [3.0, 5.0, 8.0, 12.0].map { ($0, "\(Int($0)) s") },
-                    get: { [unowned self] in config.overlaySeconds }, set: { [unowned self] in setAlertSeconds($0) }),
+                    get: { [unowned self] in config.overlaySeconds }, set: { [unowned self] in setAlertSeconds($0) })
+                .anyNumber(1...60, .seconds, step: 2, get: { [unowned self] in config.overlaySeconds }, set: { [unowned self] in setAlertSeconds($0) }),
             .choice(id: "awareness.cooldown", path: ["Ignore repeats for"], keywords: ["cooldown", "repeat alerts"],
                     options: [1.5, 2.0, 3.0, 5.0, 10.0].map { ($0, $0 == 1.5 ? "1.5 s" : "\(Int($0)) s") },
-                    get: { [unowned self] in config.cooldownSeconds }, set: { [unowned self] in setCooldown($0) }),
+                    get: { [unowned self] in config.cooldownSeconds }, set: { [unowned self] in setCooldown($0) })
+                .anyNumber(0...300, .seconds, step: 2, get: { [unowned self] in config.cooldownSeconds }, set: { [unowned self] in setCooldown($0) }),
             .choice(id: "awareness.language", path: ["Speech language"], keywords: ["language", "accent", "english"],
                     ordered: false,
                     options: AwarenessSettingsView.languages.map { id, label in
                         (id, label, Self.languageAliases[id] ?? [])
                     },
                     get: { [unowned self] in config.locale }, set: { [unowned self] in setLanguage($0) }),
+            .choice(id: "awareness.mic", path: ["Microphone"], keywords: ["mic", "input"], ordered: false,
+                    options: [("", "Automatic", ["default"])] + inputs.filter { !$0.isVirtual }.map { ($0.name, $0.name, []) },
+                    get: { [unowned self] in config.inputDevice }, set: { [unowned self] in setMic($0) }),
+            ToolSetting(id: "awareness.words", path: ["Listen for"], keywords: ["trigger words", "my name"],
+                        kind: .text(get: { [unowned self] in config.triggerPhrases.joined(separator: ", ") },
+                                    set: { [unowned self] in setWords($0) }),
+                        phrases: ["listen for", "awareness words", "trigger words"], saying: "Listening for %@"),
+            ToolSetting(id: "awareness.callOutWords", path: ["Call-out words"], keywords: ["greeting words"],
+                        kind: .text(get: { [unowned self] in config.greetingPhrases.joined(separator: ", ") },
+                                    set: { [unowned self] in setGreetingWords($0) }),
+                        phrases: ["call-out words", "call out words", "callout words", "greeting words"]),
+            ToolSetting(id: "awareness.mirror", path: ["Swap left and right"], keywords: ["mirror directions"],
+                        kind: .toggle(get: { [unowned self] in config.mirror }, set: { [unowned self] in setMirror($0) })),
         ]
+    }
+
+    var actions: [ToolAction] {
+        [ToolAction(id: "awareness.test", title: "Show a test alert", phrases: ["test awareness", "awareness test alert"]) { [unowned self] in
+            testAlert()
+            return nil
+        }]
     }
 
     private static let languageAliases: [String: [String]] = [

@@ -4,27 +4,52 @@ import SwiftUI
 // MARK: - Shape
 
 /// The island outline: flush with the top edge, small outward flares where it meets the top (like
-/// the notch itself), rounded bottom corners. Sized by its frame, so SwiftUI animates it for free.
+/// the notch itself), and continuous ("squircle") bottom corners like Apple's. Sized by its frame, so SwiftUI
+/// animates it for free.
 struct IslandShape: Shape {
     func path(in rect: CGRect) -> Path {
         let w = rect.width, h = rect.height
         guard h > 0.5 else { return Path() }
         let x0 = rect.minX, x1 = rect.maxX
-        let top = rect.minY, bottom = rect.maxY
+        let top = rect.minY
         let flare = min(8, h / 3)
-        let radius = max(0, min(h > 60 ? 28 : 10, (h - flare) * 0.9, w / 2))
-        var p = Path()
-        p.move(to: CGPoint(x: x0 - flare, y: top))
-        p.addQuadCurve(to: CGPoint(x: x0, y: top + flare), control: CGPoint(x: x0, y: top))
-        p.addLine(to: CGPoint(x: x0, y: bottom - radius))
-        p.addQuadCurve(to: CGPoint(x: x0 + radius, y: bottom), control: CGPoint(x: x0, y: bottom))
-        p.addLine(to: CGPoint(x: x1 - radius, y: bottom))
-        p.addQuadCurve(to: CGPoint(x: x1, y: bottom - radius), control: CGPoint(x: x1, y: bottom))
-        p.addLine(to: CGPoint(x: x1, y: top + flare))
-        p.addQuadCurve(to: CGPoint(x: x1 + flare, y: top), control: CGPoint(x: x1, y: top))
-        p.closeSubpath()
-        return p
+        let radius = max(0, min(h > 60 ? IslandMetrics.corner : 10, (h - flare) * 0.6, w / 2))
+        // A continuous rounded rectangle reaching above the top edge, so only its bottom corners show...
+        let body = Path(roundedRect: CGRect(x: x0, y: top - 3 * radius - 1, width: w, height: h + 3 * radius + 1),
+                        cornerRadius: radius, style: .continuous)
+        // ...plus the two little flares that blend into the menu bar.
+        var flares = Path()
+        flares.move(to: CGPoint(x: x0 - flare, y: top))
+        flares.addQuadCurve(to: CGPoint(x: x0, y: top + flare), control: CGPoint(x: x0, y: top))
+        flares.addLine(to: CGPoint(x: x0 + 1, y: top + flare))
+        flares.addLine(to: CGPoint(x: x0 + 1, y: top))
+        flares.closeSubpath()
+        flares.move(to: CGPoint(x: x1 + flare, y: top))
+        flares.addQuadCurve(to: CGPoint(x: x1, y: top + flare), control: CGPoint(x: x1, y: top))
+        flares.addLine(to: CGPoint(x: x1 - 1, y: top + flare))
+        flares.addLine(to: CGPoint(x: x1 - 1, y: top))
+        flares.closeSubpath()
+        return body.union(flares).intersection(Path(CGRect(x: x0 - flare, y: top, width: w + 2 * flare, height: h)))
     }
+}
+
+/// The Home page's columns: the clock column and the media column are fixed, the Active column takes the rest.
+enum HomeLayout {
+    static let sideColumn: CGFloat = 150
+    static let mediaColumn: CGFloat = 230
+    /// The gap between a column and the divider beside it.
+    static let gutter: CGFloat = 14
+}
+
+/// A content card inside the island: its corners run parallel to the island's own.
+struct IslandCard: Shape {
+    var radius: CGFloat = IslandMetrics.cardRadius
+    func path(in rect: CGRect) -> Path { Path(roundedRect: rect, cornerRadius: radius, style: .continuous) }
+}
+
+/// A full-height line between two columns.
+struct ColumnDivider: View {
+    var body: some View { Rectangle().fill(Color.white.opacity(0.08)).frame(width: 1) }
 }
 
 // MARK: - Root
@@ -65,7 +90,7 @@ struct IslandRootView: View {
         let display = hub.display
         let mediaCount = MediaItem.list(sources: volumes.sources, tracks: nowPlaying.tracks).count
         let size = metrics.size(for: display, media: mediaCount, gifRow: hub.gifs.showsRow, tools: hub.tools.count,
-                                wideAlert: hub.alert?.breadcrumb.isEmpty == false)
+                                wideAlert: hub.alert?.breadcrumb.isEmpty == false, notes: hub.events.count)
         VStack(spacing: 0) {
             ZStack(alignment: .top) {
                 IslandShape()
@@ -92,7 +117,9 @@ struct IslandRootView: View {
             Color.clear
         case .compact:
             if hub.compactItem != nil || hub.workingAgent != nil || hub.countdown != nil {
-                CompactContent(item: hub.compactItem, agent: hub.workingAgent, countdown: hub.countdown, metrics: metrics)
+                CompactContent(item: hub.compactItem, agent: hub.workingAgent, progress: hub.workingProgress,
+                               countdown: hub.countdown, metrics: metrics,
+                               onBars: { hub.openLyrics() })
                     .transition(IslandContent.transition)
             }
         case .alert:
@@ -109,10 +136,13 @@ struct IslandRootView: View {
                     switch page {
                     case .home: HomePage(hub: hub, nowPlaying: hub.nowPlaying, volumes: volumes)
                     case .tool(let id): ToolPage(hub: hub, toolID: id)
+                    case .notifications: NotificationsPage(hub: hub)
+                    case .lyrics: LyricsPage(hub: hub, store: hub.lyrics, nowPlaying: hub.nowPlaying, volumes: volumes)
                     }
                 }
-                .padding(.horizontal, 22)
-                .padding(.bottom, 14)
+                .padding(.top, IslandMetrics.contentTop)
+                .padding(.horizontal, IslandMetrics.inset)
+                .padding(.bottom, IslandMetrics.inset)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
             .transition(IslandContent.transition)
@@ -127,16 +157,31 @@ private struct CompactContent: View {
     let item: MediaItem?
     /// An AI working on Island (see `AgentWork`): the "line" loader takes the artwork's place.
     let agent: String?
+    /// How far along that work is, 0-100: shown as "40%" left of the loader.
+    var progress: Int? = nil
     /// A running timer: shown ahead of what's playing.
     var countdown: IslandCountdown? = nil
     let metrics: IslandMetrics
+    /// Clicking the equalizer bars (music playing) opens the lyrics.
+    var onBars: (() -> Void)? = nil
 
     var body: some View {
         let art = max(14, metrics.notch.height - 12)
         HStack(spacing: 0) {
             Group {
                 if let agent {
-                    LineSpinner(spinning: true).help("\(agent) is working on Island")
+                    HStack(spacing: 4) {
+                        if let progress {
+                            Text("\(progress)%")
+                                .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(.white.opacity(0.85))
+                                .contentTransition(.numericText(value: Double(progress)))
+                                .animation(.easeOut(duration: 0.3), value: progress)
+                                .fixedSize()
+                        }
+                        LineSpinner(spinning: true)
+                    }
+                    .help("\(agent) is working on Island" + (progress.map { ", \($0)% done" } ?? ""))
                 } else if let countdown {
                     CountdownRing(countdown: countdown, size: art)
                 } else if let item {
@@ -155,6 +200,9 @@ private struct CompactContent: View {
                 }
             }
             .frame(width: metrics.ear, height: metrics.notch.height)
+            .contentShape(Rectangle())
+            .onTapGesture { if agent == nil, countdown == nil, item != nil { onBars?() } }
+            .help(agent == nil && countdown == nil && item != nil ? "Show lyrics" : "")
         }
     }
 }
@@ -277,24 +325,26 @@ private struct TopBar: View {
     var body: some View {
         HStack(spacing: 0) {
             HStack(spacing: 6) {
-                if page != .home {
-                    // Back to the list of tools, which is now the browse panels under the notch.
-                    BarButton(symbol: "chevron.left", help: "Back to tools") { hub.openBrowse() }
+                if page != .home && page != .lyrics {
+                    // Straight back to Home.
+                    BarButton(symbol: "chevron.left", help: "Back to Home") { hub.open(.home) }
                 }
                 Text(title)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.75))
                     .lineLimit(1)
             }
-            .padding(.leading, 20)
+            .padding(.leading, IslandMetrics.inset)
             Spacer(minLength: metrics.notch.width + 20)
             HStack(spacing: 6) {
-                if page != .home {
-                    BarButton(symbol: "house.fill", help: "Home") { hub.open(.home) }
+                if page == .lyrics {
+                    // Lyrics stay open until this is clicked.
+                    BarButton(symbol: "xmark", help: "Close lyrics") { hub.closeLyrics() }
+                } else {
+                    BarButton(symbol: "magnifyingglass", help: "Search tools and settings") { hub.openBrowse() }
                 }
-                BarButton(symbol: "square.grid.2x2.fill", help: "Search and browse tools") { hub.openBrowse() }
             }
-            .padding(.trailing, 18)
+            .padding(.trailing, IslandMetrics.inset)
         }
         .padding(.top, 2)
     }
@@ -303,6 +353,8 @@ private struct TopBar: View {
         switch page {
         case .home: return ""
         case .tool(let id): return hub.tool(id)?.name ?? ""
+        case .notifications: return "Notifications"
+        case .lyrics: return "Lyrics"
         }
     }
 }
@@ -368,17 +420,19 @@ private struct HomePage: View {
     @ObservedObject var volumes: AppVolumes
 
     var body: some View {
-        // Each column is centred on the dividers (top to bottom), with the same gap on both sides of each divider.
-        HStack(alignment: .center, spacing: 0) {
+        // Three columns between full-height dividers, the same gap on both sides of each divider, and the same inset
+        // from the island's border on the left, right and bottom (set by the root).
+        HStack(alignment: .top, spacing: 0) {
             ClockColumn(glance: hub.glance)
-                .frame(width: 140, alignment: .leading)
-                .padding(.trailing, Self.gutter)
-            Divider().overlay(Color.white.opacity(0.08)).padding(.vertical, 4)
+                .frame(width: HomeLayout.sideColumn)
+                .frame(maxHeight: .infinity)
+                .padding(.trailing, HomeLayout.gutter)
+            ColumnDivider()
                 .overlay { GlancePageDots(model: hub.glance) }
-            TasksColumn(hub: hub)
-                .padding(.horizontal, Self.gutter)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Divider().overlay(Color.white.opacity(0.08)).padding(.vertical, 4)
+            TodoColumn(hub: hub, store: hub.todos)
+                .padding(.horizontal, HomeLayout.gutter)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            ColumnDivider()
             VStack(alignment: .leading, spacing: 8) {
                 MediaColumn(nowPlaying: nowPlaying, volumes: volumes, frontID: $hub.frontMediaID,
                             onOpenApp: { hub.collapse() })
@@ -386,14 +440,14 @@ private struct HomePage: View {
                     SongGifRow(gifs: hub.gifs)
                 }
             }
-            .padding(.leading, Self.gutter)
-            .frame(width: 244, alignment: .leading)
+            .padding(.leading, HomeLayout.gutter)
+            .frame(width: HomeLayout.mediaColumn + HomeLayout.gutter, alignment: .leading)
+            .frame(maxHeight: .infinity, alignment: .top)
             .task(id: songKey) {
                 let top = hub.gifItem
                 hub.gifs.show(title: top?.track?.title, artist: top?.track?.tabURL == nil ? top?.track?.artist : nil)
             }
         }
-        .padding(.top, 8)
         .overlay {
             if let gif = hub.gifs.preview {
                 GifPreview(gifs: hub.gifs, gif: gif)
@@ -402,9 +456,6 @@ private struct HomePage: View {
         .animation(.easeOut(duration: 0.15), value: hub.gifs.preview)
     }
 
-    /// The gap between a column and the divider beside it.
-    private static let gutter: CGFloat = 14
-
     /// Changes when the song GIFs should be looked up again.
     private var songKey: String {
         let top = hub.gifItem
@@ -412,30 +463,31 @@ private struct HomePage: View {
     }
 }
 
+/// Two cards the full width of the column: the time on the sky, and under it the glance card (weather, limits,
+/// reminders, calendar). The time card has a fixed height; the glance card takes the rest, its content centred.
 private struct ClockColumn: View {
     @ObservedObject var glance: GlanceModel
 
     var body: some View {
-        // A clear gap under the date, so the panel below doesn't read as part of the clock.
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(spacing: 8) {
             clock
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
-                // The sky for the time of day and the weather, fading into the island at the bottom.
+                .padding(.horizontal, 10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(height: IslandMetrics.timeCard)
+                // The sky for the time of day and the weather, darkened a little at the bottom for the date.
                 .background {
                     SkyBackdrop(weather: SkyWeather(code: glance.weather?.code),
                                 sunrise: glance.weather?.sunrise, sunset: glance.weather?.sunset)
-                        .opacity(0.85)
-                        .mask(LinearGradient(colors: [.black, .black.opacity(0.8), .clear],
-                                             startPoint: .top, endPoint: .bottom))
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                        .padding(.bottom, -10)
+                        .opacity(0.9)
+                        .overlay(LinearGradient(colors: [.clear, .black.opacity(0.35)], startPoint: .center, endPoint: .bottom))
                 }
-                .padding(.horizontal, -8)
-                .padding(.vertical, -6)
+                .clipShape(IslandCard())
             // Weather, reminders or calendar: swipe over it to switch; it remembers the last one.
             GlanceView(model: glance)
-                .frame(maxHeight: GlanceView.height)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(IslandCard().fill(Color(white: 0.07)))
         }
     }
 
@@ -489,8 +541,6 @@ private struct TasksColumn: View {
     @AppStorage("active.frontTool") private var savedFront = ""
     /// Whether every tool is showing (as full cards, in place of the notifications).
     @State private var listOpen = false
-    /// Whether the notifications fill the column (in place of the tool card), showing every one in full.
-    @State private var notesOpen = false
     /// The card at the top of the scrolled list.
     @State private var scrolledTo: String?
 
@@ -499,11 +549,11 @@ private struct TasksColumn: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                ColumnHeader(notesOpen ? "Notifications" : "Active")
+                ColumnHeader("Active")
                 Spacer()
-                if listOpen || notesOpen {
-                    // Only while a list is open: closes it.
-                    Button { if notesOpen { notesOpen = false } else { closeList() } } label: {
+                if listOpen {
+                    // Only while the list is open: closes it.
+                    Button { closeList() } label: {
                         Image(systemName: "chevron.up")
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(.white.opacity(0.5))
@@ -516,11 +566,7 @@ private struct TasksColumn: View {
                 }
             }
             .frame(height: 14)
-            if notesOpen {
-                NotificationList(hub: hub, full: true)
-                    .frame(maxHeight: .infinity, alignment: .top)
-                    .transition(.opacity)
-            } else if hub.tools.isEmpty {
+            if hub.tools.isEmpty {
                 Text("Nothing running")
                     .font(.system(size: 12))
                     .foregroundStyle(.white.opacity(0.4))
@@ -528,7 +574,7 @@ private struct TasksColumn: View {
             } else {
                 ZStack(alignment: .top) {
                     NotificationList(hub: hub, onOpen: openNotes)
-                        .frame(maxHeight: hub.events.isEmpty ? nil : .infinity, alignment: .top)
+                        .frame(maxHeight: .infinity, alignment: .top)
                         .padding(.top, Self.cardHeight + 8)
                         .opacity(listOpen ? 0 : 1)
                         .allowsHitTesting(!listOpen)
@@ -566,18 +612,17 @@ private struct TasksColumn: View {
                 .clipped()
             }
         }
-        .frame(maxHeight: listOpen || notesOpen ? .infinity : nil, alignment: .top)
+        .frame(maxHeight: .infinity, alignment: .top)
         .animation(.spring(response: 0.34, dampingFraction: 0.82), value: listOpen)
-        .animation(.spring(response: 0.34, dampingFraction: 0.82), value: notesOpen)
-        .onChange(of: hub.expanded) { _, open in if !open { listOpen = false; notesOpen = false } }
-        .onExitCommand { if notesOpen { notesOpen = false } else { closeList() } }   // Esc
+        .onChange(of: hub.expanded) { _, open in if !open { listOpen = false } }
+        .onExitCommand { closeList() }   // Esc
     }
 
-    /// Clicking the notifications under the card opens them over the whole column.
+    /// Clicking anywhere on the notifications under the card opens them on a page of their own.
     private func openNotes() {
         guard !hub.events.isEmpty else { return }
         listOpen = false
-        notesOpen = true
+        hub.open(.notifications)
     }
 
     /// Scrolls back to the top first, then folds the other cards back up under the front one.
@@ -619,7 +664,7 @@ private struct TasksColumn: View {
         toolRow(tool, compact: false, onIcon: { hub.open(.tool(tool.id)) }, pick: pick)
             .padding(.horizontal, 9)
             .frame(height: Self.cardHeight)
-            .background(RoundedRectangle(cornerRadius: 12).fill(Color(white: chosen ? 0.11 : 0.07)))
+            .background(IslandCard().fill(Color(white: chosen ? 0.11 : 0.07)))
     }
 
     /// Turned-on tools first, then alphabetical.
@@ -649,8 +694,8 @@ private struct TasksColumn: View {
             } label: {
                 HStack(spacing: compact ? 7 : 9) {
                     ZStack {
-                        RoundedRectangle(cornerRadius: compact ? 6 : 8).fill(.black)
-                        RoundedRectangle(cornerRadius: compact ? 6 : 8).strokeBorder(.white.opacity(0.15), lineWidth: 1)
+                        RoundedRectangle(cornerRadius: compact ? 6 : 8, style: .continuous).fill(.black)
+                        RoundedRectangle(cornerRadius: compact ? 6 : 8, style: .continuous).strokeBorder(.white.opacity(0.15), lineWidth: 1)
                         Image(systemName: activity?.symbol ?? tool.symbol)
                             .font(.system(size: compact ? 10 : 13, weight: .semibold))
                             .foregroundStyle(glyph)
@@ -691,12 +736,12 @@ private struct TasksColumn: View {
     }
 }
 
-/// Recent events from the tools, newest first, under the tool stack. About three rows show; scroll for more.
-/// Clicking them runs `onOpen` (the Active column then shows them all); `full` lets each line wrap to two rows.
+/// The three newest events from the tools, under the tool card. Clicking anywhere on them opens every notification on
+/// a page of its own (`NotificationsPage`).
 private struct NotificationList: View {
     @ObservedObject var hub: IslandHub
-    var full = false
     var onOpen: (() -> Void)? = nil
+    static let shown = 3
 
     var body: some View {
         if hub.events.isEmpty {
@@ -706,48 +751,84 @@ private struct NotificationList: View {
                 .padding(.top, 2)
         } else {
             TimelineView(.periodic(from: .now, by: 30)) { context in
-                ScrollView(.vertical, showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 7) {
-                        ForEach(hub.events) { event in
-                            HStack(spacing: 7) {
-                                Image(systemName: event.symbol)
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(event.tint)
-                                    .frame(width: 14)
-                                Text(event.text)
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(.white.opacity(0.8))
-                                    .lineLimit(full ? 2 : 1)
-                                    .truncationMode(.tail)
-                                    .fixedSize(horizontal: false, vertical: full)
-                                Spacer(minLength: 4)
-                                Text(Self.ago(event.date, now: context.date))
-                                    .font(.system(size: 10).monospacedDigit())
-                                    .foregroundStyle(.white.opacity(0.4))
-                            }
-                            .scrollTransition(.interactive, axis: .vertical) { row, phase in
-                                row.rotation3DEffect(.degrees(phase.value * -55), axis: (x: 1, y: 0, z: 0))
-                                    .opacity(1 - abs(phase.value) * 0.45)
-                            }
-                            .help(event.text)
+                VStack(alignment: .leading, spacing: 7) {
+                    ForEach(hub.events.prefix(Self.shown)) { event in
+                        HStack(spacing: 7) {
+                            Image(systemName: event.symbol)
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(event.tint)
+                                .frame(width: 14)
+                            Text(event.text)
+                                .font(.system(size: 11))
+                                .foregroundStyle(.white.opacity(0.8))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Spacer(minLength: 4)
+                            Text(Self.ago(event.date, now: context.date))
+                                .font(.system(size: 10).monospacedDigit())
+                                .foregroundStyle(.white.opacity(0.4))
                         }
                     }
-                    .padding(.top, 2)
-                    .contentShape(Rectangle())
-                    .onTapGesture { onOpen?() }
                 }
+                .padding(.top, 2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .onTapGesture { onOpen?() }
             }
             .help(onOpen != nil ? "Show all notifications" : "")
         }
     }
 
-    /// "now", "5m", "2h", or the time for anything from an earlier day.
+    /// "now", "5 min ago", "2 hr ago", or the time for anything from an earlier day.
     static func ago(_ date: Date, now: Date) -> String {
         let s = now.timeIntervalSince(date)
         if s < 60 { return "now" }
         if s < 3600 { return "\(Int(s / 60)) min ago" }
         if Calendar.current.isDate(date, inSameDayAs: now) { return "\(Int(s / 3600)) hr ago" }
         return date.formatted(date: .omitted, time: .shortened)
+    }
+}
+
+/// Every notification, newest first, each on a card with its whole text (up to two lines). The back button in the
+/// top band goes straight to Home.
+private struct NotificationsPage: View {
+    @ObservedObject var hub: IslandHub
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: 4) {
+                    ForEach(hub.events) { event in
+                        HStack(spacing: 10) {
+                            ZStack {
+                                Circle().fill(Color.white.opacity(0.08))
+                                Image(systemName: event.symbol)
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(event.tint)
+                            }
+                            .frame(width: 24, height: 24)
+                            Text(event.text)
+                                .font(.system(size: 12))
+                                .foregroundStyle(.white.opacity(0.88))
+                                .lineLimit(2)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Text(NotificationList.ago(event.date, now: context.date))
+                                .font(.system(size: 10).monospacedDigit())
+                                .foregroundStyle(.white.opacity(0.4))
+                        }
+                        .padding(.horizontal, 10)
+                        .frame(height: 30)
+                        .background(IslandCard(radius: 9).fill(Color(white: 0.07)))
+                        .scrollTransition(.interactive, axis: .vertical) { row, phase in
+                            row.rotation3DEffect(.degrees(phase.value * -40), axis: (x: 1, y: 0, z: 0))
+                                .opacity(1 - abs(phase.value) * 0.5)
+                        }
+                        .help(event.text)
+                    }
+                }
+            }
+        }
+        .onExitCommand { hub.open(.home) }   // Esc
     }
 }
 
@@ -780,7 +861,7 @@ private struct ActivityRow: View {
     var body: some View {
         HStack(spacing: 10) {
             ZStack {
-                RoundedRectangle(cornerRadius: 8).fill(activity.tint.opacity(0.22))
+                RoundedRectangle(cornerRadius: 8, style: .continuous).fill(activity.tint.opacity(0.22))
                 Image(systemName: activity.symbol)
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(activity.tint)
@@ -808,7 +889,7 @@ private struct ActivityRow: View {
             Spacer(minLength: 0)
         }
         .padding(6)
-        .background(RoundedRectangle(cornerRadius: 10).fill(.white.opacity(0.06)))
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.white.opacity(0.06)))
         .contentShape(Rectangle())
     }
 }
@@ -823,16 +904,19 @@ private struct MediaColumn: View {
         let items = MediaItem.list(sources: volumes.sources, tracks: nowPlaying.tracks)
         VStack(alignment: .leading, spacing: 6) {
             if items.isEmpty {
-                HStack(spacing: 10) {
+                // A card the size of the column, like the clock column's cards, with its content in the middle.
+                VStack(spacing: 8) {
                     ZStack {
-                        RoundedRectangle(cornerRadius: 10).fill(.white.opacity(0.08))
-                        Image(systemName: "music.note").foregroundStyle(.white.opacity(0.5))
+                        Circle().fill(.white.opacity(0.08))
+                        Image(systemName: "music.note").font(.system(size: 15)).foregroundStyle(.white.opacity(0.5))
                     }
-                    .frame(width: 48, height: 48)
+                    .frame(width: 40, height: 40)
                     Text("Nothing playing")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(.white.opacity(0.45))
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(IslandCard().fill(Color(white: 0.07)))
             }
             if !items.isEmpty {
                 MediaStack(items: items, nowPlaying: nowPlaying, volumes: volumes, frontID: $frontID, onOpenApp: onOpenApp)
@@ -861,7 +945,7 @@ private struct Artwork: View {
             }
         }
         .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: size * 0.2))
+        .clipShape(RoundedRectangle(cornerRadius: size * 0.2, style: .continuous))
     }
 
     @ViewBuilder private var iconView: some View {
@@ -948,7 +1032,7 @@ private struct ProgressArtwork: View {
 /// Catches vertical scroll-wheel and two-finger trackpad swipes over a view and reports how far
 /// the fingers moved up (positive) or down (negative), whatever the Natural scrolling setting.
 /// Clicks pass through to whatever is underneath.
-private struct ScrollCatcher: NSViewRepresentable {
+struct ScrollCatcher: NSViewRepresentable {
     let onScroll: (CGFloat, Bool) -> Void
 
     final class CatcherView: NSView {
@@ -1006,11 +1090,13 @@ private struct TopStartRoundedRect: Shape {
 
 /// A big card for one of the top two sources: artwork with the app's badge, title, artist,
 /// controls and a volume knob.
-private struct MediaCard: View {
+struct MediaCard: View {
     let item: MediaItem
     @ObservedObject var nowPlaying: NowPlaying
     @ObservedObject var volumes: AppVolumes
     var onOpenApp: () -> Void = {}
+    /// The artwork as a spinning CD (the lyrics page) instead of a square with a progress ring.
+    var disc = false
 
     /// Clicking the artwork or the song's name brings its app (Spotify, Music, the browser…) to the front.
     private func openApp() {
@@ -1023,9 +1109,15 @@ private struct MediaCard: View {
 
     var body: some View {
         HStack(spacing: 9) {
-            ProgressArtwork(item: item, size: 50, onSeek: { seconds in
-                if let track = item.track { nowPlaying.seek(to: seconds, bundleID: item.source.bundleID, track: track) }
-            })
+            Group {
+                if disc {
+                    SpinningDisc(item: item, size: 56)
+                } else {
+                    ProgressArtwork(item: item, size: 50, onSeek: { seconds in
+                        if let track = item.track { nowPlaying.seek(to: seconds, bundleID: item.source.bundleID, track: track) }
+                    })
+                }
+            }
                 .overlay(alignment: .bottomTrailing) {
                     if item.track?.artworkURL != nil, let icon = item.source.icon {
                         Image(nsImage: icon).resizable().frame(width: 18, height: 18)
@@ -1066,7 +1158,70 @@ private struct MediaCard: View {
             ItemKnob(item: item, size: 40, nowPlaying: nowPlaying, volumes: volumes)
         }
         .padding(7)
-        .background(RoundedRectangle(cornerRadius: 12).fill(.white.opacity(0.06)))
+        .background(IslandCard().fill(.white.opacity(0.06)))
+    }
+}
+
+/// The artwork as a CD: a round disc with a hole in the middle and a sheen, turning while the song plays (one turn
+/// every 4 s) and stopping where it is when paused. The song's progress runs round its edge.
+struct SpinningDisc: View {
+    let item: MediaItem
+    let size: CGFloat
+    /// Where the disc had turned to when it last stopped, and when it started turning again.
+    @State private var restAngle: Double = 0
+    @State private var spinningSince: Date?
+
+    private static let secondsPerTurn = 4.0
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: !item.isPlaying)) { ctx in
+            let angle = restAngle + (spinningSince.map { ctx.date.timeIntervalSince($0) / Self.secondsPerTurn * 360 } ?? 0)
+            ZStack {
+                disc.rotationEffect(.degrees(angle))
+                if let progress = item.track?.progress(at: ctx.date) {
+                    Circle().stroke(.white.opacity(0.12), lineWidth: 2)
+                    Circle().trim(from: 0, to: progress)
+                        .stroke(.white, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                }
+            }
+            .frame(width: size, height: size)
+        }
+        .onAppear { if item.isPlaying { spinningSince = Date() } }
+        .onChange(of: item.isPlaying) { _, playing in
+            if playing {
+                spinningSince = Date()
+            } else if let since = spinningSince {
+                restAngle = (restAngle + Date().timeIntervalSince(since) / Self.secondsPerTurn * 360)
+                    .truncatingRemainder(dividingBy: 360)
+                spinningSince = nil
+            }
+        }
+    }
+
+    private var disc: some View {
+        let d = size - 6
+        return ZStack {
+            Group {
+                if let url = item.track?.artworkURL {
+                    AsyncImage(url: url) { $0.resizable().scaledToFill() } placeholder: { Color(white: 0.15) }
+                } else {
+                    Color(white: 0.15)
+                }
+            }
+            .frame(width: d, height: d)
+            .clipShape(Circle())
+            // Grooves and a sheen, so it reads as a disc and you can see it turn.
+            Circle().strokeBorder(.black.opacity(0.25), lineWidth: d * 0.12).padding(d * 0.2)
+            Circle().fill(AngularGradient(colors: [.white.opacity(0), .white.opacity(0.22), .white.opacity(0),
+                                                   .white.opacity(0.16), .white.opacity(0)], center: .center))
+            // The hole.
+            Circle().fill(Color(white: 0.75)).frame(width: d * 0.24)
+            Circle().fill(.black).frame(width: d * 0.1)
+        }
+        .frame(width: d, height: d)
+        .clipShape(Circle())
+        .overlay(Circle().strokeBorder(.white.opacity(0.15), lineWidth: 0.5))
     }
 }
 
@@ -1099,7 +1254,7 @@ private struct MediaStack: View {
                         // Cards behind peek out to the right as plain outlines, so their text never shows through.
                         MediaCard(item: item, nowPlaying: nowPlaying, volumes: volumes, onOpenApp: onOpenApp)
                             .opacity(depth == 0 ? 1 : 0)
-                            .background(RoundedRectangle(cornerRadius: 12)
+                            .background(IslandCard()
                                 .fill(Color(white: depth == 0 ? 0.07 : 0.13 - 0.03 * Double(depth))))
                             .allowsHitTesting(depth == 0)
                             .scaleEffect(1 - 0.05 * CGFloat(depth), anchor: .trailing)
@@ -1214,7 +1369,7 @@ private struct MediaRow: View {
         }
         .padding(.horizontal, 7)
         .frame(height: 28)
-        .background(RoundedRectangle(cornerRadius: 8).fill(.white.opacity(0.04)))
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.white.opacity(0.04)))
     }
 }
 

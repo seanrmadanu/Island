@@ -94,10 +94,15 @@ final class BrowseModel: ObservableObject {
                 .filter { !opened.contains($0.id) && (category != .active || $0.isOn) }
                 .compactMap { toolRow($0.id) }
         }
+        if showTools {
+            let said = Set(commands)
+            rows += parser.searchActions(text).map { IslandCommand.runAction($0.id) }.filter { !said.contains($0) }
+                .compactMap { commandRow($0, catalog: catalog, accessory: "") }
+        }
         if showSettings {
             let named = Set(commands.compactMap { c -> String? in
                 switch c {
-                case .setToggle(let id, _), .setChoice(let id, _): return id
+                case .setToggle(let id, _), .setChoice(let id, _), .setNumber(let id, _), .setText(let id, _): return id
                 default: return nil
                 }
             })
@@ -107,7 +112,7 @@ final class BrowseModel: ObservableObject {
         if rows.isEmpty {
             rows = [BrowseRow(id: "nothing", symbol: "questionmark.circle", title: "No match for \u{201C}\(text)\u{201D}",
                               detail: hub.askFallback == nil
-                                ? "Try \u{201C}turn Awareness off\u{201D}, \u{201C}open Timer\u{201D} or \u{201C}alert sound ping\u{201D}"
+                                ? "Try \u{201C}set a timer for 23 mins\u{201D}, \u{201C}turn Awareness off\u{201D} or \u{201C}next song\u{201D}"
                                 : "Press Return to ask",
                               dimmed: true, action: hub.askFallback == nil ? .none : .ask)]
         }
@@ -157,17 +162,20 @@ final class BrowseModel: ObservableObject {
                          accessory: value, action: action)
     }
 
-    private func commandRow(_ c: IslandCommand, catalog: CommandCatalog) -> BrowseRow? {
+    private func commandRow(_ c: IslandCommand, catalog: CommandCatalog, accessory: String = "\u{21A9}") -> BrowseRow? {
         guard let text = catalog.describe(c) else { return nil }
         // The tool's own glyph, like everywhere else in Island.
         let toolID: String
         switch c {
         case .openTool(let id), .setToolOn(let id, _): toolID = id
-        case .setToggle(let id, _), .setChoice(let id, _): toolID = catalog.setting(id)?.toolID ?? ""
+        case .setToggle(let id, _), .setChoice(let id, _), .setNumber(let id, _), .setText(let id, _):
+            toolID = catalog.setting(id)?.toolID ?? ""
+        case .runAction(let id): toolID = catalog.action(id)?.toolID ?? ""
+        case .startTimer, .addToTimer: toolID = "timer"
         }
         let symbol = hub.tool(toolID)?.symbol ?? "capsule"
         return BrowseRow(id: "cmd.\(text.action)", symbol: symbol, title: text.action, breadcrumb: text.breadcrumb,
-                         accessory: "\u{21A9}", action: .run(c))
+                         accessory: accessory, action: .run(c))
     }
 
     private func islandRows() -> [BrowseRow] {

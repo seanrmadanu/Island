@@ -30,7 +30,7 @@ final class AirMouseTool: ObservableObject, IslandTool {
     private static var python: URL { folder.appendingPathComponent(".venv/bin/python") }
     private static let onKey = "airMouse.on"
 
-    private weak var hub: IslandHub?
+    fileprivate weak var hub: IslandHub?
     private var process: Process?
     private var windowProcess: Process?
     private var stopping = false
@@ -311,7 +311,7 @@ struct AirMouseSettingsView: View {
                 }
                 .padding(8)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.06)))
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(0.06)))
             }
         }
     }
@@ -323,5 +323,21 @@ struct AirMouseSettingsView: View {
         case .running: return .green
         case .failed: return .orange
         }
+    }
+}
+
+// MARK: - What Island can do by name
+
+extension AirMouseTool {
+    var actions: [ToolAction] {
+        [ToolAction(id: "airMouse.window", title: "Open the AirMouse window", phrases: ["air mouse window", "airmouse window", "open air mouse window", "open airmouse window"]) { [unowned self] in
+            openWindow()
+            return nil
+         },
+         ToolAction(id: "airMouse.doctor", title: "Run the Air Mouse doctor", phrases: ["air mouse doctor", "airmouse doctor", "check air mouse"]) { [unowned self] in
+            runDoctor()
+            hub?.openTool(fromBrowse: id)   // its answer shows in the log there
+            return nil
+         }]
     }
 }

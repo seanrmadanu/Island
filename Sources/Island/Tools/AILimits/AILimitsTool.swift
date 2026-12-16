@@ -25,7 +25,7 @@ final class AILimitsTool: ObservableObject, IslandTool {
         "\"statusLine\": {\"type\": \"command\", \"command\": \"\(script)\"}"
     }
 
-    private weak var hub: IslandHub?
+    fileprivate weak var hub: IslandHub?
     @Published private(set) var on: Bool
     @Published private(set) var minutes: Double
     /// Drop a pop-up out of the notch when a 5-hour or weekly limit you'd nearly used up resets
@@ -189,7 +189,7 @@ struct AILimitsSettingsView: View {
                     .foregroundStyle(.white.opacity(0.8))
                     .textSelection(.enabled)
                     .padding(6)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(.white.opacity(0.08)))
+                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(.white.opacity(0.08)))
                 PillButton(title: copied ? "Copied" : "Copy line", symbol: "doc.on.doc") {
                     tool.copyLine(); copied = true
                 }
@@ -248,7 +248,15 @@ extension AILimitsTool {
                         kind: .toggle(get: { [unowned self] in resetAlerts }, set: { [unowned self] in setResetAlerts($0) })),
             .choice(id: "aiLimits.interval", path: ["Re-read every"], keywords: ["refresh", "check every"],
                     options: AILimitsTool.intervals.map { ($0, "\(Int($0)) min") },
-                    get: { [unowned self] in minutes }, set: { [unowned self] in setMinutes($0) }),
+                    get: { [unowned self] in minutes }, set: { [unowned self] in setMinutes($0) })
+                .anyNumber(1...180, .minutes, get: { [unowned self] in minutes }, set: { [unowned self] in setMinutes($0) }),
         ]
+    }
+
+    var actions: [ToolAction] {
+        [ToolAction(id: "aiLimits.refresh", title: "Re-read the AI limits", phrases: ["refresh limits", "update limits", "check limits", "read limits"]) { [unowned self] in
+            hub?.glance.refreshLimits()
+            return "AI limits re-read"
+        }]
     }
 }

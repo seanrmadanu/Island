@@ -50,9 +50,22 @@ struct IslandMetrics: Equatable {
     /// Width of each side piece of the closed island while music plays.
     var ear: CGFloat { notch.height + 12 }
 
+    /// The island's bottom corner radius when open, and the inset from its border to the content. Cards inside use
+    /// `cardRadius`, so their corners run parallel to the island's (concentric), all with continuous corners.
+    static let corner: CGFloat = 26
+    static let inset: CGFloat = 14
+    static let cardRadius: CGFloat = corner - inset
+    /// Space between the top band (beside the camera) and the content.
+    static let contentTop: CGFloat = 6
+    /// The clock column on Home: the time card, a gap, the weather card. The island is never shorter than this, so the
+    /// weather can't slide under the clock when nothing is playing.
+    static let timeCard: CGFloat = 62
+    static let clockColumn: CGFloat = timeCard + 8 + 78
+
     /// `wideAlert`: the alert shows a breadcrumb (a confirmation from a typed command), which needs more room.
+    /// `notes`: how many notifications there are (the Notifications page grows to fit them).
     func size(for display: IslandHub.Display, media: Int, gifRow: Bool = false, tools: Int = 0,
-              wideAlert: Bool = false) -> CGSize {
+              wideAlert: Bool = false, notes: Int = 0) -> CGSize {
         switch display {
         case .collapsed:
             return hasNotch ? notch : CGSize(width: notch.width, height: 0)
@@ -63,12 +76,23 @@ struct IslandMetrics: Equatable {
         case .page(.home):
             // One card in front of a stack (cards behind peek out a little), then the GIF row. The media
             // column swipes through sources and the Active column scrolls, so neither makes the island grow.
-            let card: CGFloat = media > 0 ? 74 + 2 * 5 : 48   // front card plus its row of dots (cards behind peek out to the side)
+            let card: CGFloat = media > 1 ? 74 + 2 * 5 : 74   // front card plus its row of dots when there are several
             let gifs: CGFloat = gifRow && media > 0 ? SongGifRow.height + 8 : 0
-            return CGSize(width: Self.width, height: band + max(140, 18 + card + gifs))
+            let columns = max(Self.clockColumn, media > 0 ? card + gifs : 0)
+            return CGSize(width: Self.width, height: band + Self.contentTop + columns + Self.inset)
+        case .page(.notifications):
+            let rows = CGFloat(min(max(notes, 1), 9))
+            return CGSize(width: Self.width, height: band + Self.contentTop + rows * 34 + Self.inset)
+        case .page(.lyrics):
+            return CGSize(width: Self.width, height: band + Self.contentTop + LyricsMetrics.height + Self.inset)
         case .page(.tool):
             return CGSize(width: Self.width, height: band + Self.toolHeight)
         }
+    }
+
+    /// The equalizer bars on the right of the closed island (click them for lyrics), in screen coordinates.
+    func barsRect(on screen: NSScreen) -> NSRect {
+        NSRect(x: screen.frame.midX + notch.width / 2, y: screen.frame.maxY - notch.height, width: ear, height: notch.height)
     }
 
     var windowSize: CGSize {
@@ -92,6 +116,7 @@ final class IslandWindowController {
     private var bag = Set<AnyCancellable>()
     private var browse: BrowseController?
     private var clickMonitor: Any?
+    private var allSpaces: AllSpaces?
 
     init(hub: IslandHub) {
         self.hub = hub
@@ -141,6 +166,9 @@ final class IslandWindowController {
         panel.contentView = host
         panel.setFrame(frame, display: false)
         panel.orderFrontRegardless()
+        // Its own space above all others, so it doesn't blink out while you swipe between desktops.
+        if allSpaces == nil { allSpaces = AllSpaces() }
+        allSpaces?.hold(panel)
         self.panel = panel
     }
 
@@ -148,7 +176,7 @@ final class IslandWindowController {
     private func islandRect() -> NSRect {
         guard let screen, let metrics else { return .zero }
         let s = metrics.size(for: hub.display, media: hub.mediaItems.count, gifRow: hub.gifs.showsRow, tools: hub.tools.count,
-                             wideAlert: hub.alert?.breadcrumb.isEmpty == false)
+                             wideAlert: hub.alert?.breadcrumb.isEmpty == false, notes: hub.events.count)
         return NSRect(x: screen.frame.midX - s.width / 2, y: screen.frame.maxY - s.height,
                       width: s.width, height: s.height)
     }
@@ -187,7 +215,9 @@ final class IslandWindowController {
                 if !openedPinnedBrowse { openedPinnedBrowse = true; hub.browseQuery = String(pin.dropFirst(7)); hub.openBrowse() }
                 return
             }
+            if pin == "lyrics" { if hub.page != .lyrics || !hub.expanded { hub.openLyrics() }; return }
             if !hub.expanded { hub.expand() }
+            if pin == "notifications", hub.page != .notifications { hub.open(.notifications) }
             if pin.hasPrefix("tool:"), hub.page != .tool(String(pin.dropFirst(5))) { hub.open(.tool(String(pin.dropFirst(5)))) }
             return
         }
@@ -216,7 +246,9 @@ final class IslandWindowController {
             if inside, hub.keepOpenUntilVisited { hub.keepOpenUntilVisited = false }
             // Also stays open while a knob is being dragged, even if the pointer wanders off, and when it was opened
             // from the browse panels until the pointer has been over it.
-            if inside || panel.isKeyWindow || NSEvent.pressedMouseButtons != 0 || hub.keepOpenUntilVisited {
+            // Lyrics stay open until their × is clicked.
+            if inside || panel.isKeyWindow || NSEvent.pressedMouseButtons != 0 || hub.keepOpenUntilVisited
+                || hub.page == .lyrics {
                 leftAt = nil
             } else {
                 if leftAt == nil { leftAt = now }
@@ -228,6 +260,13 @@ final class IslandWindowController {
             }
         } else {
             leftAt = nil
+            // Closed with music playing: the equalizer bars beside the notch are a button (lyrics). Hovering them
+            // doesn't open the island, so the click can land.
+            if hub.compactShowsBars, let screen, metrics?.barsRect(on: screen).contains(p) == true {
+                enteredAt = nil
+                if panel.ignoresMouseEvents { panel.ignoresMouseEvents = false }
+                return
+            }
             // While an alert hangs below the notch, only the notch itself opens the island: the alert is much
             // bigger, and a pointer resting near the top of the screen would otherwise open it at once and hide the alert.
             let opensOnIsland = hub.display != .collapsed && hub.display != .alert

@@ -30,7 +30,7 @@ struct CameraView: View {
                                        y: (1 - box.rect.maxY) * geo.size.height,
                                        width: box.rect.width * geo.size.width,
                                        height: box.rect.height * geo.size.height)
-                    RoundedRectangle(cornerRadius: 6)
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .stroke(box.color, lineWidth: 3)
                         .frame(width: frame.width, height: frame.height)
                         .overlay(alignment: .topLeading) {
@@ -41,7 +41,7 @@ struct CameraView: View {
                                 }
                             }
                             .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(box.color, in: RoundedRectangle(cornerRadius: 4))
+                            .background(box.color, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                             .foregroundStyle(.black)
                             .fixedSize()
                             .alignmentGuide(.top) { $0[.bottom] + 2 }
@@ -52,7 +52,7 @@ struct CameraView: View {
             Text(model.stats)
                 .font(.system(size: 11, design: .monospaced))
                 .padding(.horizontal, 6).padding(.vertical, 3)
-                .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 4))
+                .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                 .foregroundStyle(.white)
                 .padding(8)
         }

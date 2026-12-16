@@ -9,9 +9,10 @@ icon and no Dock icon.
 Move the pointer onto the notch. The island grows out of it:
 
 - **Left:** the time and date.
-- **Middle:** active tasks, one row per running tool (for example "Listening for "Sean""). Click a row to open that tool's settings.
+- **Middle:** active tasks, one row per running tool, and the three newest notifications (click them for all of them) (for example "Listening for "Sean""). Click a row to open that tool's settings.
 - **Right:** what's playing in Music or Spotify, with previous, play/pause and next. Under it, a stack with one row per app that is making sound, each with − and + to turn that app alone down or up (0% to 150%).
-- **Search and browse (grid icon, top right):** two panels drop below the notch, like Spotlight: a "Search or Ask"
+- **Lyrics:** while music plays, click the green bars beside the closed notch. The lyrics stay open until you click ×.
+- **Search and browse (magnifying glass, top right):** two panels drop below the notch, like Spotlight: a "Search or Ask"
   field and a list of Tools ⌘1, Active ⌘2, Settings ⌘3 and Island ⌘4 (Open at login, Make a tool, Quit Island). Type to
   find a tool or setting, or type a command and press Return: "open Timer", "turn Awareness off", "turn off knock
   alerts", "make the prompter text bigger". Island makes the change and drops a confirmation saying what changed and

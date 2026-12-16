@@ -519,37 +519,51 @@ struct GlanceView: View {
 
     @ViewBuilder private var weather: some View {
         if let w = model.weather {
-            VStack(alignment: .leading, spacing: 3) {
-                // The temperature matches the clock digits: the island's biggest type. Everything else is small and dim.
+            // Sized to stay inside its card: the temperature and the place on one row, the next four hours spread
+            // evenly across the card under it.
+            VStack(alignment: .leading, spacing: 5) {
                 HStack(alignment: .center, spacing: 4) {
                     Image(systemName: w.symbol)
                         .symbolRenderingMode(.multicolor)
-                        .font(.system(size: 22))
+                        .font(.system(size: 15))
                     Text("\(w.temperature)°")
-                        .font(.system(size: 36, weight: .semibold, design: .rounded))
+                        .font(.system(size: 25, weight: .semibold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(.white)
                         .fixedSize()
+                    Spacer(minLength: 2)
+                    VStack(alignment: .trailing, spacing: 1) {
+                        Text("H:\(w.high)° L:\(w.low)°")
+                            .font(.system(size: 8, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.6))
+                        if !w.place.isEmpty {
+                            HStack(spacing: 2) {
+                                Image(systemName: "location.fill").font(.system(size: 6))
+                                Text(w.place)
+                            }
+                            .font(.system(size: 8, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.4))
+                        }
+                    }
+                    .minimumScaleFactor(0.7)
                 }
-                .frame(height: 34)
-                if !w.place.isEmpty {
-                    Label(w.place, systemImage: "location.fill")
-                        .font(.system(size: 8, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.4))
-                        .padding(.top, -4)
-                }
-                HStack(spacing: 8) {
+                .frame(height: 28)
+                HStack(spacing: 0) {
                     ForEach(Array(w.hours.enumerated()), id: \.offset) { _, h in
                         VStack(spacing: 1) {
                             Text(h.time.formatted(.dateTime.hour()))
                                 .font(.system(size: 7, weight: .medium)).foregroundStyle(.white.opacity(0.4))
                             Image(systemName: h.symbol).symbolRenderingMode(.multicolor).font(.system(size: 9))
+                                .frame(height: 11)
                             Text("\(h.temperature)°").font(.system(size: 8, weight: .semibold)).foregroundStyle(.white.opacity(0.6))
                         }
+                        .frame(maxWidth: .infinity)
                     }
                 }
+                .minimumScaleFactor(0.8)
             }
             .lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
             .onTapGesture { model.openWeatherApp() }
             .help("Open Weather")

@@ -435,7 +435,11 @@ struct MediaItem: Identifiable, Equatable {
 
     /// Music and video apps that are playing, or paused with something loaded. Each browser
     /// tab on a media site gets its own item. Playing first.
+    /// For checking the layout with nothing playing: `ISLAND_HIDE_MEDIA=1`.
+    static let debugHidden = ProcessInfo.processInfo.environment["ISLAND_HIDE_MEDIA"] != nil
+
     static func list(sources: [AppVolumes.Source], tracks: [String: [NowPlaying.Track]]) -> [MediaItem] {
+        if debugHidden { return [] }
         var items: [MediaItem] = []
         for source in sources {
             let list = tracks[source.bundleID] ?? []

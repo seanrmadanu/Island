@@ -24,6 +24,11 @@ struct FocusTimer: Codable, Equatable {
     /// Time left, while paused.
     var pausedLeft: TimeInterval?
     var plan: Plan
+    /// A plain timer's name ("Study", "Break") from the timer picker. Nil: "Timer".
+    var label: String? = nil
+
+    /// A plain timer that's a break (picked as "Break" in the timer picker).
+    var isBreakLabel: Bool { phase == .plain && label == "Break" }
 
     static func plain(minutes: Double, now: Date = Date()) -> FocusTimer {
         let length = minutes * 60
@@ -93,7 +98,7 @@ struct FocusTimer: Codable, Equatable {
 
     var title: String {
         switch phase {
-        case .plain: return "Timer"
+        case .plain: return label ?? "Timer"
         case .focus: return "Focus \(round) of \(plan.rounds)"
         case .shortBreak: return "Short break"
         case .longBreak: return "Long break"

@@ -16,6 +16,8 @@ enum AgentWork {
     private struct Entry: Decodable {
         let by: String
         let updated: Double
+        /// How far along the update is, 0-100, when the assistant says (`island-working.sh progress 40`).
+        var progress: Double?
     }
 
     /// Who is working on Island now, or nil.
@@ -25,5 +27,13 @@ enum AgentWork {
               now.timeIntervalSince1970 - entry.updated < staleAfter else { return nil }
         let name = entry.by.trimmingCharacters(in: .whitespacesAndNewlines)
         return name.isEmpty ? "an AI assistant" : name
+    }
+
+    /// How far along the current update is, 0...100, if the assistant reported it.
+    static func progress(now: Date = Date(), file: URL = AgentWork.file) -> Int? {
+        guard let data = try? Data(contentsOf: file),
+              let entry = try? JSONDecoder().decode(Entry.self, from: data),
+              now.timeIntervalSince1970 - entry.updated < staleAfter, let p = entry.progress else { return nil }
+        return Int(max(0, min(100, p)).rounded())
     }
 }

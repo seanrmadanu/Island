@@ -217,6 +217,79 @@ final class AgentWorkTests: XCTestCase {
         try? FileManager.default.removeItem(at: file)
         XCTAssertNil(AgentWork.current(file: file))
     }
+
+    func testProgressIsReadAndClamped() {
+        write(#"{"by":"Claude","updated":\#(Date().timeIntervalSince1970)}"#)
+        XCTAssertNil(AgentWork.progress(file: file))
+        write(#"{"by":"Claude","updated":\#(Date().timeIntervalSince1970),"progress":42.4}"#)
+        XCTAssertEqual(AgentWork.progress(file: file), 42)
+        write(#"{"by":"Claude","updated":\#(Date().timeIntervalSince1970),"progress":180}"#)
+        XCTAssertEqual(AgentWork.progress(file: file), 100)
+        write(#"{"by":"Claude","updated":\#(Date().timeIntervalSince1970 - 25 * 60),"progress":50}"#)
+        XCTAssertNil(AgentWork.progress(file: file))
+    }
+}
+
+/// Reading lyrics from LRCLIB.
+final class LyricsParseTests: XCTestCase {
+    func testLyricsfileWords() {
+        let yaml = """
+        version: '1.0'
+        lines:
+        - text: I watched you change
+          start_ms: 19520
+          end_ms: 28620
+          words:
+          - text: 'I '
+            start_ms: 19520
+          - text: 'watched '
+            start_ms: 21140
+          - text: change
+            start_ms: 22460
+        - text: It's like
+          start_ms: 51880
+          end_ms: 53000
+          words:
+          - text: 'It''s '
+            start_ms: 51880
+          - text: like
+            start_ms: 52254
+        plain: |
+          I watched you change
+        """
+        let lines = LyricsParser.lyricsfile(yaml)!
+        // A "♪" before the late first line and one for the long gap between the two lines.
+        XCTAssertEqual(lines.map(\.text), ["\u{266A}", "I watched you change", "\u{266A}", "It's like"])
+        XCTAssertEqual(lines[1].words.map(\.text), ["I ", "watched ", "change"])
+        XCTAssertEqual(lines[1].words[1].start, 21.14, accuracy: 0.001)
+        XCTAssertEqual(lines[1].words[1].end, 22.46, accuracy: 0.001)
+        XCTAssertEqual(lines[3].words[0].text, "It's ")
+        let lyrics = Lyrics(lines: lines, wordSynced: true)
+        XCTAssertEqual(lyrics.lineIndex(at: 1), 0)
+        XCTAssertEqual(lyrics.lineIndex(at: 22), 1)
+        XCTAssertEqual(lyrics.lineIndex(at: 60), 3)
+    }
+
+    func testLRCSpreadsWordsOverTheLine() {
+        let (lines, wordSynced) = LyricsParser.lrc("[00:01.00] one two\n[00:05.00] \n[00:09.00]three")!
+        XCTAssertFalse(wordSynced)
+        XCTAssertEqual(lines.map(\.text), ["one two", "\u{266A}", "three"])
+        XCTAssertEqual(lines[0].words.count, 2)
+        XCTAssertEqual(lines[0].words[0].start, 1, accuracy: 0.001)
+        XCTAssertLessThan(lines[0].words[1].start, 5)
+    }
+
+    func testEnhancedLRCWordStamps() {
+        let (lines, wordSynced) = LyricsParser.lrc("[00:01.00]<00:01.00>Hi <00:01.50>there\n[00:04.00]next")!
+        XCTAssertTrue(wordSynced)
+        XCTAssertEqual(lines[0].text, "Hi there")
+        XCTAssertEqual(lines[0].words.map(\.start), [1, 1.5])
+    }
+
+    func testCleanedTitle() {
+        XCTAssertEqual(LyricsStore.cleaned("Change - Remastered 2011"), "Change")
+        XCTAssertEqual(LyricsStore.cleaned("Song (feat. Someone)"), "Song")
+    }
 }
 
 /// Reading the song AI's answer.

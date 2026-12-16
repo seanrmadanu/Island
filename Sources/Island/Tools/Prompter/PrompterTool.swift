@@ -40,7 +40,7 @@ final class PrompterTool: ObservableObject, IslandTool {
 
     var statusLine: String {
         guard isOn else { return "Off" }
-        if running { return listening ? "Listening" : "Paused" }
+        if running { return problem != nil ? "Needs attention" : listening ? "Listening" : "Paused" }
         return words.isEmpty ? "Paste a script" : "\(words.count) words ready"
     }
 
@@ -116,6 +116,7 @@ final class PrompterTool: ObservableObject, IslandTool {
         listener?.stop()
         listener = nil
         listening = false
+        problem = nil
         if borrowedSpeech {
             borrowedSpeech = false
             // Give the recognizer a moment to wind down before Awareness takes it back.
@@ -155,9 +156,9 @@ final class PrompterTool: ObservableObject, IslandTool {
         if !borrowedSpeech { awareness?.lendSpeech(true); borrowedSpeech = true }
         let l = PrompterListener()
         l.onWords = { [weak self] heard in self?.heard(heard) }
+        // The listener keeps trying by itself, so a problem is only shown; it clears when sound comes again.
         l.onProblem = { [weak self] p in
             self?.problem = p
-            self?.listening = false
             self?.publish()
         }
         listener = l
@@ -182,8 +183,8 @@ final class PrompterTool: ObservableObject, IslandTool {
 
     private func publish() {
         hub?.setActivity(running ? IslandActivity(id: id, symbol: symbol, tint: tint, title: "Prompter",
-                                                  detail: listening ? "Listening and scrolling" : "Paused",
-                                                  isLive: listening) : nil, for: id)
+                                                  detail: problem ?? (listening ? "Listening and scrolling" : "Paused"),
+                                                  isLive: listening && problem == nil) : nil, for: id)
         hub?.objectWillChange.send()
     }
 
@@ -286,7 +287,7 @@ private struct PrompterSettings: View {
                 .scrollContentBackground(.hidden)
                 .padding(6)
                 .frame(height: 120)
-                .background(RoundedRectangle(cornerRadius: 10).fill(.white.opacity(0.08)))
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.white.opacity(0.08)))
                 .overlay(alignment: .topLeading) {
                     if draft.isEmpty {
                         Text("Paste or type your script here")
@@ -321,6 +322,30 @@ extension PrompterTool {
         [.choice(id: "prompter.textSize", path: ["Text size"], keywords: ["font size", "font"],
                  options: [(18.0, "Small", []), (22.0, "Medium", ["normal", "default"]), (28.0, "Large", []),
                            (34.0, "Huge", ["biggest", "largest"])],
-                 get: { [unowned self] in fontSize }, set: { [unowned self] in setFontSize($0) })]
+                 get: { [unowned self] in fontSize }, set: { [unowned self] in setFontSize($0) })
+            .anyNumber(10...60, .points, step: 4, get: { [unowned self] in fontSize }, set: { [unowned self] in setFontSize($0) }),
+         ToolSetting(id: "prompter.script", path: ["Script"], keywords: ["prompter script"],
+                     kind: .text(get: { [unowned self] in script }, set: { [unowned self] in script = $0 }),
+                     phrases: ["prompter script", "teleprompter script", "script"])]
+    }
+
+    var actions: [ToolAction] {
+        [ToolAction(id: "prompter.start", title: "Start the Prompter",
+                    phrases: ["start prompter", "start teleprompter", "start script", "run script"]) { [unowned self] in
+             setOn(true)
+             if running { restartFromTop() } else { begin() }
+             return running ? nil : problem
+         },
+         ToolAction(id: "prompter.stop", title: "Stop the Prompter",
+                    phrases: ["stop prompter", "stop teleprompter", "stop script", "close prompter"]) { [unowned self] in
+             guard running else { return "The Prompter isn\u{2019}t running" }
+             end()
+             return "Prompter stopped"
+         },
+         ToolAction(id: "prompter.top", title: "Prompter back to the top",
+                    phrases: ["restart script", "restart prompter", "script top", "prompter top"]) { [unowned self] in
+             restartFromTop()
+             return "Back to the top"
+         }]
     }
 }
