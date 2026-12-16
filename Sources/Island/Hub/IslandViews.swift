@@ -429,7 +429,7 @@ private struct HomePage: View {
                 .padding(.trailing, HomeLayout.gutter)
             ColumnDivider()
                 .overlay { GlancePageDots(model: hub.glance) }
-            TodoColumn(hub: hub, store: hub.todos)
+            MiddleColumn(hub: hub)
                 .padding(.horizontal, HomeLayout.gutter)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             ColumnDivider()
@@ -535,7 +535,39 @@ private struct ClockColumn: View {
     }
 }
 
+private struct MiddleColumn: View {
+    @ObservedObject var hub: IslandHub
+    @AppStorage("home.showActive") private var active = false
+    @State private var draft = ""
+
+    var body: some View {
+        Group {
+            if active {
+                TasksColumn(active: $active, hub: hub)
+            } else {
+                TodoColumn(hub: hub, store: hub.todos, active: $active, draft: $draft)
+            }
+        }
+    }
+}
+
+struct MiddleTabs: View {
+    @Binding var active: Bool
+
+    var body: some View {
+        Picker("Middle section", selection: $active) {
+            Text("To-do").tag(false)
+            Text("Active").tag(true)
+        }
+        .labelsHidden()
+        .pickerStyle(.segmented)
+        .controlSize(.small)
+        .frame(width: 126)
+    }
+}
+
 private struct TasksColumn: View {
+    @Binding var active: Bool
     @ObservedObject var hub: IslandHub
     /// The tool shown on the card, remembered between launches.
     @AppStorage("active.frontTool") private var savedFront = ""
@@ -549,7 +581,7 @@ private struct TasksColumn: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                ColumnHeader("Active")
+                MiddleTabs(active: $active)
                 Spacer()
                 if listOpen {
                     // Only while the list is open: closes it.
@@ -565,7 +597,7 @@ private struct TasksColumn: View {
                     .transition(.opacity)
                 }
             }
-            .frame(height: 14)
+            .frame(height: 20)
             if hub.tools.isEmpty {
                 Text("Nothing running")
                     .font(.system(size: 12))
